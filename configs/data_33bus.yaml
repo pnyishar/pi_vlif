@@ -97,7 +97,14 @@ splits:                           # Step 8
   train_months: [1, 2, 3, 4, 5, 6, 7, 8]
   val_months: [9, 10]
   test_months: [11, 12]
-  gap_days: 1
-  min_episode_separation_days: 1
-  attacked_fraction_range: [0.15, 0.20]
-  n_test_seeds: 5
+  gap_days: 1                     # dropped at the start of val and of test
+  test_sets:
+    n_seeds: 5
+    attacked_fraction_range: [0.15, 0.20]
+    attacked_fraction_target: 0.175
+    # Short episodes cannot reach 15% with a 1-day gap, so S1, S2 and S4 use shorter gaps.
+    min_gap_hours: {s1: 6, s2: 6, s3: 24, s4: 12, s5: 24, mixed: 24}
+    mixed_episodes: {s5: 2, s3: 2, s4: 5, s2: 8, s1: 8}   # placed in this order
+    max_placement_tries: 2000     # per set, then the set is restarted
+    max_refusals_in_range: 20     # accept a set in the range once this many episodes in a row do not fit
+    max_restarts: 50
