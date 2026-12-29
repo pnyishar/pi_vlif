@@ -37,6 +37,8 @@ class IEEE33Feeder(FeederModel):
 
         n = len(net.bus)
         self.slack = int(net.ext_grid.bus.iloc[0])
+        self.slack_vm = float(net.ext_grid.vm_pu.iloc[0])
+        self.slack_va = float(np.deg2rad(net.ext_grid.va_degree.iloc[0]))
         self.nodes = [Node(str(pp_to_paper(b))) for b in net.bus.index]
         self.v_base_kv = net.bus.vn_kv.to_numpy(float)
 

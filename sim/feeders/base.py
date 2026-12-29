@@ -62,6 +62,8 @@ class FeederModel(ABC):
     nodes: list[Node]
     branches: list[Branch]        # all branches, including open tie lines
     slack: int                    # index of the reference node
+    slack_vm: float               # fixed voltage at the reference node, p.u.
+    slack_va: float               # rad
     s_base_mva: float
     v_base_kv: np.ndarray         # per node
     nominal_load_p: np.ndarray    # per node, p.u.

@@ -8,8 +8,13 @@ feeder:
   expected:                       # Step 1 checks at nominal load
     total_load_mw: 3.49
 
-hx_check:                         # Step 2
+state:                            # Step 2
+  ref_vm_in_state: false          # false: |V| at the reference node is known, not estimated
+
+hx_check:
   n_snapshots: 50
+  load_scale: [0.1, 1.2]          # per-node uniform factor on nominal P and on nominal Q
+  pv_scale: [0.0, 1.0]            # per-site uniform factor on installed PV
   max_abs_error_pu: 1e-5
 
 profiles:                         # Step 3
