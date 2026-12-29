@@ -61,16 +61,24 @@ powerflow:                        # Step 4
   max_abs_mismatch_pu: 1e-6       # solver vs h(x) and vs the requested injections, every step
 
 measurement:                      # Step 5
-  voltage_meter_fraction: 0.50    # share of load buses with |V|
-  n_lateral_flow_sensors: [3, 5]  # allowed range
-  noise:                          # sigma as a fraction of value, unless stated
+  placement:
+    pmu_at_reference: true        # |V| and angle at the head bus
+    injection_at_all_loads: true  # smart meters: P and Q at every load bus
+    voltage_meter_fraction: 0.50  # share of load buses with |V|, seeded choice
+    feeder_head_branch: "1-2"
+    lateral_head_branches: ["2-19", "3-23", "6-26"]
+    n_lateral_range: [3, 5]
+    virtual_zero_injection: true  # P = Q = 0 at buses without load or PV
+  noise:                          # sigma = fraction x mean |true value| over the training months
     v_mag: 0.01
-    pq_injection: 0.02
-    pq_flow: 0.01
+    p_inj: 0.02
+    q_inj: 0.02
+    p_flow: 0.01
+    q_flow: 0.01
     pmu_v_mag: 0.001
     pmu_angle_rad: 0.001          # absolute
-    floor_pu: null                # to be decided in Step 5
-    virtual_sigma_pu: null        # to be decided in Step 5
+    floor_pu: 1e-5                # smallest sigma of any metered quantity
+    virtual_sigma_pu: 1e-6        # weight of the virtual measurements; they carry no noise
   missing_fraction: 0.0
 
 estimation:                       # Step 6
