@@ -18,6 +18,17 @@ hx_check:
   max_abs_error_pu: 1e-5
 
 profiles:                         # Step 3
+  source:                         # NREL SMART-DS on OEDI
+    bucket_url: https://oedi-data-lake.s3.amazonaws.com
+    prefix: SMART-DS/v1.0/2018/GSO/urban-suburban
+    timeout_seconds: 30
+    parallel_downloads: 6
+    max_download_bytes: 1.0e+9    # larger downloads need approval
+    pv_files:                     # <region>_<lat>_<lon>_<tilt>_<azimuth>_full.csv
+      - GSO_36.0721_-79.9153_25_135_full.csv
+      - GSO_36.0721_-79.9153_25_180_full.csv
+      - GSO_36.0721_-79.9153_25_225_full.csv
+  year: 2018
   resolution_minutes: 15
   max_interpolated_gap_minutes: 60
   n_residential: 50
@@ -25,6 +36,7 @@ profiles:                         # Step 3
   n_pv: 3
   pv_penetration: 0.40            # installed PV / feeder peak load
   pv_power_factor: 1.0
+  plot_weeks: {summer: "2018-07-09", winter: "2018-01-08"}
   pv_buses: null                  # ~10 buses, to be proposed and approved in Step 3
 
 powerflow:                        # Step 4
