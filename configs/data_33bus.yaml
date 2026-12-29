@@ -57,6 +57,8 @@ powerflow:                        # Step 4
     max_iteration: 30
     numba: true
   voltage_band_pu: [0.95, 1.05]   # reporting only
+  workers: 4                      # processes; does not change the results
+  max_abs_mismatch_pu: 1e-6       # solver vs h(x) and vs the requested injections, every step
 
 measurement:                      # Step 5
   voltage_meter_fraction: 0.50    # share of load buses with |V|

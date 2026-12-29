@@ -160,6 +160,12 @@ def all_candidates(feeder: FeederModel) -> list[Measurement]:
     return out + [Measurement(t, feeder.slack) for t in ("pmu_v_mag", "pmu_angle")]
 
 
+def measurement_id(feeder: FeederModel, m: Measurement) -> str:
+    """Column name used in all files, e.g. "v_mag:18" or "p_flow:1-2"."""
+    where = feeder.nodes[m.index].id if m.type in NODE_TYPES else feeder.active_branches[m.index].id
+    return f"{m.type}:{where}"
+
+
 def solver_values(state: TrueState, measurements: Sequence[Measurement]) -> np.ndarray:
     """The same quantities as reported by the power-flow solver, not by h(x)."""
     source = {"v_mag": state.vm, "pmu_v_mag": state.vm, "pmu_angle": state.va,
