@@ -1,0 +1,115 @@
+"""Common feeder interface used by every later step.
+
+Conventions
+-----------
+* All arrays are in p.u. and radians, ordered like ``nodes`` or ``active_branches``.
+* A node is one bus (33-bus feeder) or one bus-phase pair (123-bus feeder).
+* ``load_p``/``load_q`` are consumption (positive = load); ``pv_p`` is generation.
+* Injection = generation - load, so a load is a NEGATIVE injection.
+* ``Ybus @ V`` is the current injected at the nodes. ``Yf @ V`` is the current that
+  enters each active branch conductor at its from-end.
+"""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+
+import networkx as nx
+import numpy as np
+import scipy.sparse as sp
+
+
+@dataclass(frozen=True)
+class Node:
+    bus: str                 # bus name as used in the paper
+    phase: int | None = None  # None for a single-phase-equivalent feeder
+
+    @property
+    def id(self) -> str:
+        return self.bus if self.phase is None else f"{self.bus}.{self.phase}"
+
+
+@dataclass(frozen=True)
+class Branch:
+    """One branch conductor. ``from_node``/``to_node`` index into ``nodes``."""
+
+    id: str
+    from_node: int
+    to_node: int
+    kind: str                # "line", "transformer", "regulator", ...
+    in_service: bool
+    is_tie: bool = False
+
+
+@dataclass(frozen=True)
+class TrueState:
+    """Solver result. All arrays are NaN when ``converged`` is False."""
+
+    converged: bool
+    vm: np.ndarray           # |V| per node
+    va: np.ndarray           # angle per node (rad)
+    p_inj: np.ndarray        # net injection per node
+    q_inj: np.ndarray
+    p_from: np.ndarray       # flow into each active branch at its from-end
+    q_from: np.ndarray
+    p_loss: float            # total series losses
+    q_loss: float
+    taps: tuple[int, ...] = ()  # regulator tap positions, empty if none
+
+
+class FeederModel(ABC):
+    name: str
+    nodes: list[Node]
+    branches: list[Branch]        # all branches, including open tie lines
+    slack: int                    # index of the reference node
+    s_base_mva: float
+    v_base_kv: np.ndarray         # per node
+    nominal_load_p: np.ndarray    # per node, p.u.
+    nominal_load_q: np.ndarray
+
+    @abstractmethod
+    def solve(self, load_p: np.ndarray, load_q: np.ndarray, pv_p: np.ndarray) -> TrueState:
+        """Run one power flow. Non-convergence is returned as a flag, not raised."""
+
+    @abstractmethod
+    def ybus(self, taps: tuple[int, ...] = ()) -> sp.csr_matrix:
+        """Nodal admittance matrix (n_nodes x n_nodes), without loads or PV."""
+
+    @abstractmethod
+    def yf(self, taps: tuple[int, ...] = ()) -> sp.csr_matrix:
+        """From-end branch admittances (n_active_branches x n_nodes)."""
+
+    @property
+    def n_nodes(self) -> int:
+        return len(self.nodes)
+
+    @property
+    def active_branches(self) -> list[Branch]:
+        return [b for b in self.branches if b.in_service]
+
+    def node_index(self, node_id: str | int) -> int:
+        """Array index of a node, given its paper name (e.g. 18 or "18")."""
+        for i, node in enumerate(self.nodes):
+            if node.id == str(node_id):
+                return i
+        raise KeyError(f"{self.name}: no node {node_id!r}")
+
+    def graph(self) -> nx.Graph:
+        """Graph of the in-service network over node indices."""
+        g = nx.Graph()
+        g.add_nodes_from(range(self.n_nodes))
+        g.add_edges_from((b.from_node, b.to_node) for b in self.active_branches)
+        return g
+
+    def _check_inputs(self, *arrays: np.ndarray) -> list[np.ndarray]:
+        out = []
+        for a in arrays:
+            a = np.asarray(a, dtype=float)
+            if a.shape != (self.n_nodes,):
+                raise ValueError(f"expected shape ({self.n_nodes},), got {a.shape}")
+            if not np.isfinite(a).all():
+                raise ValueError("load/PV input contains NaN or infinity")
+            if a[self.slack] != 0:
+                raise ValueError("load or PV at the reference node is not supported")
+            out.append(a)
+        return out

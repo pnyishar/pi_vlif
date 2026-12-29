@@ -4,13 +4,16 @@ seed: 20260101
 
 feeder:
   name: ieee33
+  s_base_mva: 10.0                # pandapower's base for this case; V base is 12.66 kV
   tie_lines: [[8, 21], [9, 15], [12, 22], [18, 33], [25, 29]]
   expected:                       # Step 1 checks at nominal load
     total_load_mw: 3.715
     total_load_mvar: 2.30
+    load_rel_tol: 0.001
     losses_kw: 202.7
     losses_rel_tol: 0.01
     min_voltage_pu: 0.913
+    min_voltage_abs_tol_pu: 0.0005
     min_voltage_bus: 18
 
 hx_check:                         # Step 2
@@ -28,6 +31,12 @@ profiles:                         # Step 3
   pv_buses: [14, 18, 22, 25, 30, 33]
 
 powerflow:                        # Step 4
+  solver:                         # passed to pandapower.runpp
+    algorithm: nr
+    init: flat                    # each solve is independent of the previous one
+    tolerance_mva: 1e-9
+    max_iteration: 30
+    numba: true
   voltage_band_pu: [0.95, 1.05]   # reporting only
 
 measurement:                      # Step 5
