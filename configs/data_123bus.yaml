@@ -5,8 +5,20 @@ seed: 20260101
 feeder:
   name: ieee123
   master_dss: data/raw/feeders/ieee123/IEEE123Master.dss
+  s_base_mva: 10.0                # same base as the 33-bus feeder; each node uses its line-to-neutral kV
+  reference_node: "150.1"         # all angles are relative to this node
+  open_switches:                  # drawn to dummy buses in the DSS file; opened here
+    - {line: Sw7, from: "151", to: "300"}
+    - {line: Sw8, from: "54", to: "94"}
+  regulator_control:              # from the official Run_IEEE123Bus.DSS
+    maxtapchange: 1
+    delay_seconds: {creg1a: 15, creg2a: 30, creg3a: 30, creg3c: 30, creg4a: 30, creg4b: 30, creg4c: 30}
+  reference_taps: {creg1a: 7, creg2a: -1, creg3a: 0, creg3c: -1, creg4a: 8, creg4b: 1, creg4c: 5}
   expected:                       # Step 1 checks at nominal load
     total_load_mw: 3.49
+    load_rel_tol: 0.001
+    kcl_max_mismatch_pu: 1e-6     # Ybus x V against the currents of loads and source
+    max_voltage_difference_pu: 0.01  # own regulator control against the reference taps
 
 state:                            # Step 2
   ref_vm_in_state: true           # |V| at the reference node is estimated; its angle is fixed
@@ -40,6 +52,10 @@ profiles:                         # Step 3
   pv_buses: null                  # ~10 buses, to be proposed and approved in Step 3
 
 powerflow:                        # Step 4
+  solver:                         # OpenDSS
+    tolerance: 1e-10
+    max_iterations: 200
+    max_control_iterations: 200
   voltage_band_pu: [0.95, 1.05]   # reporting only
   workers: 4                      # processes; does not change the results
   max_abs_mismatch_pu: 1e-6       # solver vs h(x) and vs the requested injections, every step

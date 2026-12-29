@@ -8,4 +8,8 @@ def load_feeder(cfg: Config) -> FeederModel:
         from sim.feeders.ieee33 import IEEE33Feeder
 
         return IEEE33Feeder(cfg)
+    if name == "ieee123":
+        from sim.feeders.ieee123 import IEEE123Feeder
+
+        return IEEE123Feeder(cfg)
     raise NotImplementedError(f"feeder {name!r} is not built yet")

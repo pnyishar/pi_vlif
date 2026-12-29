@@ -91,7 +91,9 @@ class IEEE33Feeder(FeederModel):
                 raise RuntimeError(f"Yf row {row} does not belong to branch {br.id}")
         return ybus, yf
 
-    def solve(self, load_p, load_q, pv_p) -> TrueState:
+    def solve(self, load_p, load_q, pv_p, start_taps=()) -> TrueState:
+        if start_taps:
+            raise ValueError("this feeder has no regulators")
         load_p, load_q, pv_p = self._check_inputs(load_p, load_q, pv_p)
         net, s = self.net, self.s_base_mva
         net.load["p_mw"] = load_p[self._load_bus] * s

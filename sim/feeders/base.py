@@ -3,6 +3,9 @@
 Conventions
 -----------
 * All arrays are in p.u. and radians, ordered like ``nodes`` or ``active_branches``.
+* Load arrays are ordered like ``load_ids``. On the 33-bus feeder these are the nodes. On
+  the 123-bus feeder they are load objects, because a delta load spans two nodes and a
+  constant-current or constant-impedance load draws its set power only at nominal voltage.
 * A node is one bus (33-bus feeder) or one bus-phase pair (123-bus feeder).
 * ``load_p``/``load_q`` are consumption (positive = load); ``pv_p`` is generation.
 * Injection = generation - load, so a load is a NEGATIVE injection.
@@ -66,12 +69,17 @@ class FeederModel(ABC):
     slack_va: float               # rad
     s_base_mva: float
     v_base_kv: np.ndarray         # per node
-    nominal_load_p: np.ndarray    # per node, p.u.
+    nominal_load_p: np.ndarray    # per entry of load_ids, p.u.
     nominal_load_q: np.ndarray
 
     @abstractmethod
-    def solve(self, load_p: np.ndarray, load_q: np.ndarray, pv_p: np.ndarray) -> TrueState:
-        """Run one power flow. Non-convergence is returned as a flag, not raised."""
+    def solve(self, load_p: np.ndarray, load_q: np.ndarray, pv_p: np.ndarray,
+              start_taps: tuple[int, ...] = ()) -> TrueState:
+        """Run one power flow. Non-convergence is returned as a flag, not raised.
+
+        Regulators start from ``start_taps`` (all neutral if empty) and move under their own
+        control. The final positions are in ``TrueState.taps``, so a time series passes them on.
+        """
 
     @abstractmethod
     def ybus(self, taps: tuple[int, ...] = ()) -> sp.csr_matrix:
@@ -80,6 +88,10 @@ class FeederModel(ABC):
     @abstractmethod
     def yf(self, taps: tuple[int, ...] = ()) -> sp.csr_matrix:
         """From-end branch admittances (n_active_branches x n_nodes)."""
+
+    @property
+    def load_ids(self) -> list[str]:
+        return [n.id for n in self.nodes]
 
     @property
     def n_nodes(self) -> int:

@@ -1,4 +1,4 @@
-"""Step 1 checks: ``python -m sim.feeders.check data_33bus``."""
+"""Step 1 checks: ``python -m sim.feeders.check data_33bus`` (or ``data_123bus``)."""
 from __future__ import annotations
 
 import json
@@ -12,6 +12,60 @@ from sim.feeders import load_feeder
 
 
 def run_checks(cfg: Config) -> dict:
+    return _check_123(cfg) if cfg.require("feeder.name") == "ieee123" else _check_33(cfg)
+
+
+def kcl_errors(f, st) -> tuple[float, float]:
+    """Largest mismatch of Ybus and Yf against the solver's own injections and flows, p.u."""
+    v = st.vm * np.exp(1j * st.va)
+    s = v * np.conj(f.ybus(st.taps) @ v)
+    flow = v[[b.from_node for b in f.active_branches]] * np.conj(f.yf(st.taps) @ v)
+    return (float(np.abs(s - (st.p_inj + 1j * st.q_inj)).max()),
+            float(np.abs(flow - (st.p_from + 1j * st.q_from)).max()))
+
+
+def _voltage_summary(f, st) -> dict:
+    low, high = int(st.vm.argmin()), int(st.vm.argmax())
+    return {"taps": dict(zip(f.regulators, st.taps)),
+            "min_voltage_pu": float(st.vm[low]), "min_voltage_node": f.nodes[low].id,
+            "max_voltage_pu": float(st.vm[high]), "max_voltage_node": f.nodes[high].id,
+            "losses_kw": st.p_loss * f.s_base_mva * 1e3,
+            "source_kw": float(st.p_inj[[i for i, n in enumerate(f.nodes) if n.bus == f.nodes[f.slack].bus]].sum()) * f.s_base_mva * 1e3}
+
+
+def _check_123(cfg: Config) -> dict:
+    f = load_feeder(cfg)
+    exp, s = cfg.require("feeder.expected"), f.s_base_mva
+    pv = np.zeros(f.n_nodes)
+    own = f.solve(f.nominal_load_p, f.nominal_load_q, pv)
+    reference = cfg.require("feeder.reference_taps")
+    ref = f.solve(f.nominal_load_p, f.nominal_load_q, pv, tuple(reference[r] for r in f.regulators), hold_taps=True)
+    p = float(f.nominal_load_p.sum()) * s
+    kcl, flow = kcl_errors(f, own)
+    dv = float(np.abs(own.vm - ref.vm).max())
+    n_bus, n_edge, reached = len(f.bus_phases()), len(f.bus_edges()), len(f.distance_order())
+    rows = {
+        "converged": (own.converged and ref.converged,) * 2,
+        "total_load_mw": (p, abs(p - exp["total_load_mw"]) <= exp["load_rel_tol"] * exp["total_load_mw"]),
+        "ybus_matches_injections_pu": (kcl, kcl < exp["kcl_max_mismatch_pu"]),
+        "yf_matches_flows_pu": (flow, flow < exp["kcl_max_mismatch_pu"]),
+        "own_control_vs_reference_taps_pu": (dv, dv <= exp["max_voltage_difference_pu"]),
+        "radial_and_connected": (f"{n_bus} buses, {n_edge} edges", reached == n_bus and n_edge == n_bus - 1),
+    }
+    phases = f.bus_phases()
+    return {
+        "feeder": f.name, "s_base_mva": s, "v_base_kv": sorted({round(v, 4) for v in f.v_base_kv}),
+        "reference_node": f.nodes[f.slack].id, "n_buses": n_bus, "n_nodes": f.n_nodes,
+        "buses_by_phase_count": {k: sum(len(v) == k for v in phases.values()) for k in (1, 2, 3)},
+        "n_branch_conductors": len(f.active_branches), "n_loads": len(f.load_ids),
+        "total_load_mvar": float(f.nominal_load_q.sum()) * s,
+        "own_regulator_control": _voltage_summary(f, own), "reference_taps": _voltage_summary(f, ref),
+        "phases_per_bus": phases, "config_hash": cfg.hash(),
+        "checks": {k: {"value": v, "pass": bool(ok)} for k, (v, ok) in rows.items()},
+    }
+
+
+def _check_33(cfg: Config) -> dict:
     f = load_feeder(cfg)
     exp = cfg.require("feeder.expected")
     st = f.solve(f.nominal_load_p, f.nominal_load_q, np.zeros(f.n_nodes))
@@ -54,7 +108,8 @@ def main() -> int:
     out = REPO_ROOT / "data" / "interim" / report["feeder"] / "step1_checks.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=2))
-    print(json.dumps(report, indent=2))
+    shown = {k: v for k, v in report.items() if k != "phases_per_bus"}  # long; see the file
+    print(json.dumps(shown, indent=2))
     return 0 if all(c["pass"] for c in report["checks"].values()) else 1
 
 
