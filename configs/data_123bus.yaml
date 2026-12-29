@@ -70,8 +70,10 @@ estimation:                       # Step 6
   max_iterations: 20
   chi2_confidence: 0.99
   lnr_threshold: 3.0
+  critical_ratio: 1e-8            # residual variance / sigma^2 below this: critical, no LNR value
   check:
     n_steps: 2000
+    n_blocks: 20                  # runs of consecutive steps, spread over the year
     min_convergence_rate: 0.999
     false_alarm_range: [0.005, 0.02]
 
