@@ -1,0 +1,58 @@
+# IEEE 123-bus dataset. Used only after the 33-bus dataset is approved.
+# Sign convention: injection = generation - load, so a load is a negative injection.
+seed: 20260101
+
+feeder:
+  name: ieee123
+  master_dss: data/raw/feeders/ieee123/IEEE123Master.dss
+  expected:                       # Step 1 checks at nominal load
+    total_load_mw: 3.49
+
+hx_check:                         # Step 2
+  n_snapshots: 50
+  max_abs_error_pu: 1e-5
+
+profiles:                         # Step 3
+  resolution_minutes: 15
+  max_interpolated_gap_minutes: 60
+  n_residential: 50
+  n_commercial: 10
+  n_pv: 3
+  pv_penetration: 0.40            # installed PV / feeder peak load
+  pv_power_factor: 1.0
+  pv_buses: null                  # ~10 buses, to be proposed and approved in Step 3
+
+powerflow:                        # Step 4
+  voltage_band_pu: [0.95, 1.05]   # reporting only
+
+measurement:                      # Step 5
+  voltage_meter_fraction: 0.50    # share of load buses with |V|
+  n_lateral_flow_sensors: [3, 5]  # allowed range
+  noise:                          # sigma as a fraction of value, unless stated
+    v_mag: 0.01
+    pq_injection: 0.02
+    pq_flow: 0.01
+    pmu_v_mag: 0.001
+    pmu_angle_rad: 0.001          # absolute
+    floor_pu: null                # to be decided in Step 5
+    virtual_sigma_pu: null        # to be decided in Step 5
+  missing_fraction: 0.0
+
+estimation:                       # Step 6
+  tolerance: 1e-6
+  max_iterations: 20
+  chi2_confidence: 0.99
+  lnr_threshold: 3.0
+  check:
+    n_steps: 2000
+    min_convergence_rate: 0.999
+    false_alarm_range: [0.005, 0.02]
+
+splits:                           # Step 8
+  train_months: [1, 2, 3, 4, 5, 6, 7, 8]
+  val_months: [9, 10]
+  test_months: [11, 12]
+  gap_days: 1
+  min_episode_separation_days: 1
+  attacked_fraction_range: [0.15, 0.20]
+  n_test_seeds: 5

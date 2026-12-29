@@ -1,0 +1,53 @@
+# Attack library (Step 7). Durations are in 15-minute steps; ranges are [low, high].
+common:
+  compromised_threshold: 1e-9     # |a_i| above this marks a measurement as compromised
+  plausible_only: true
+  plausible_v_range_pu: [0.94, 1.06]
+
+s1_random:
+  n_meters: [1, 3]
+  epsilon_abs: [0.05, 0.20]       # a_i = epsilon * z_i, random sign
+  duration: [4, 16]
+
+s2_single_step:
+  n_targets: [1, 3]
+  dv_abs_pu: [0.01, 0.03]         # random sign
+  dtheta_abs_rad: [0.001, 0.005]  # random sign
+  duration: [4, 16]
+
+s3_ramp:
+  n_targets: [1, 3]
+  c_max_pu: [0.02, 0.05]
+  ramp_steps: [48, 96, 192]       # choices, not a range
+  hold_steps: 8
+
+s4_coordinated:
+  n_targets: [3, 6]               # contiguous subtree
+  shift_pu: [0.02, 0.04]
+  duration: [8, 32]
+
+s5_campaign:
+  probe:
+    n_targets: 1
+    c_abs_pu: [0.002, 0.005]
+    active_probability: 0.3
+    duration: [96, 288]
+  ramp:
+    n_targets: [2, 3]
+    c_max_pu: 0.03                # upper limit
+    duration: [96, 192]
+  strike:
+    n_targets: [3, 6]
+    shift_pu: [0.05, 0.08]
+    duration: [16, 48]
+  cover_up:
+    enabled_probability: null     # "optional" in the spec; to be decided in Step 7
+    duration: [16, 32]
+
+labels:
+  scenario: {normal: 0, s1: 1, s2: 2, s3: 3, s4: 4, s5: 5}
+  stage: {normal: 0, probe: 1, ramp: 2, strike: 3, cover_up: 4}
+
+checks:
+  stealth_j_rel_tol: 1e-6
+  s1_min_detection_rate: 0.80
