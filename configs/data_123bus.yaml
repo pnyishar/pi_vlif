@@ -9,7 +9,7 @@ feeder:
     total_load_mw: 3.49
 
 state:                            # Step 2
-  ref_vm_in_state: false          # false: |V| at the reference node is known, not estimated
+  ref_vm_in_state: true           # |V| at the reference node is estimated; its angle is fixed
 
 hx_check:
   n_snapshots: 50
