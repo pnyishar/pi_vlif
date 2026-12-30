@@ -65,3 +65,19 @@ def test_prepare_copies_and_never_links(tmp_path, monkeypatch):
     assert not copy.is_symlink()
     copy.write_text("changed")
     assert (source / "truth/state.parquet").read_text() == "base"
+
+
+def test_without_pv_no_bus_may_appear_to_generate():
+    from attacks.library import AttackLibrary
+    from sim.feeders import load_feeder
+    from sim.measurement.hx import MeasurementFunction
+    from sim.measurement.placement import place_sensors
+
+    for name, exempt in (("data_33bus", 6), ("data_33bus:pv_0", 0), ("data_33bus:pv_80", 6)):
+        cfg = load_config(name)
+        f = load_feeder(cfg)
+        sensors = place_sensors(f, cfg)
+        h = MeasurementFunction.from_feeder(f, [s.measurement for s in sensors], True)
+        lib = AttackLibrary(f, sensors, h, f.nominal_load_p, cfg, load_config("attacks"))
+        assert (~lib.no_pv).sum() == exempt
+        assert len(sensors) == 90 and len(lib.meters) == 88  # same sensors in every variant

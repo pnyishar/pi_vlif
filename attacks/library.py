@@ -86,15 +86,18 @@ class AttackLibrary:
             self.nodes_at.setdefault(first.setdefault(feeder.nodes[i].bus, i), []).append(i)
         self.load_nodes = np.array(sorted(self.nodes_at))
         self.graph = self._load_bus_graph(first)
-        pv = {i for b in cfg.require("profiles.pv_buses") for i in feeder.nodes_of_bus(b)}
+        has_pv = cfg.require("profiles.pv_penetration") > 0
+        pv = {i for b in cfg.require("profiles.pv_buses") for i in feeder.nodes_of_bus(b)} if has_pv else set()
         self.no_pv = np.array([i not in pv for i in range(feeder.n_nodes)])
         with np.errstate(divide="ignore", invalid="ignore"):
             nominal = feeder.nominal_node_load()
             self.q_per_p = np.where(nominal.real > 0, nominal.imag / nominal.real, 0.0)
         self.pmu = np.array([s.device == "pmu" for s in sensors])
         self.virtual = np.array([s.device == "virtual" for s in sensors])
-        # S1 scales readings, so it skips the reactive power of PV at unity power factor (always 0).
-        idle = np.array([s.measurement.type == "q_inj" and s.measurement.index not in feeder.load_nodes
+        # S1 scales readings, so it skips those that are always 0 at PV meters without load: the
+        # reactive power (unity power factor), and the active power too if no PV is installed.
+        always_zero = ("q_inj",) if has_pv else ("p_inj", "q_inj")
+        idle = np.array([s.measurement.type in always_zero and s.measurement.index not in feeder.load_nodes
                          for s in sensors])
         self.meters = np.flatnonzero(~(self.pmu | self.virtual | idle))
         self.sensor_node = np.array([

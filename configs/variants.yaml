@@ -14,3 +14,21 @@ noise_x3:
   configs: [data_33bus]
   first_step: 5
   set: {measurement.noise.scale: 3.0}
+
+# Installed PV as a share of the feeder's peak load; the base case has 0.40. Same buses, same loads.
+pv_0:
+  configs: [data_33bus, data_123bus]
+  first_step: 3
+  set: {profiles.pv_penetration: 0.0}
+pv_20:
+  configs: [data_33bus]
+  first_step: 3
+  set: {profiles.pv_penetration: 0.2}
+pv_60:
+  configs: [data_33bus]
+  first_step: 3
+  set: {profiles.pv_penetration: 0.6}
+pv_80:
+  configs: [data_33bus, data_123bus]
+  first_step: 3
+  set: {profiles.pv_penetration: 0.8}

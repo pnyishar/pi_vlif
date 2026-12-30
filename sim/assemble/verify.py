@@ -207,10 +207,14 @@ the reactive power of PV-only phases, which is always zero.
     kv = f"{', '.join(f'{v:g}' for v in meta['bases']['v_base_kv'])} kV{' line to neutral' if regs else ''}"
     variant = cfg.get("variant")
     title = meta["feeder"] + (f", variant {variant['name']}" if variant else "")
+    if variant and variant["name"].startswith("noise"):
+        knows = "The state estimator knows the changed noise level: its sigma follows it."
+    else:
+        knows = "Sigma is recomputed from this variant's own training months, as in the base dataset."
     about = "" if not variant else f"""
 **Variant of the base dataset** (`data/processed/{meta['feeder']}`): {', '.join(f'`{k}` = {v}' for k, v in variant['set'].items())}.
 Seeds are those of the base dataset, so attack times and draws match it unless a plausibility rule decides
-otherwise. The state estimator knows the changed setting (its sigma follows the noise level). Meant for testing a
+otherwise. {knows} Meant for testing a
 model trained on the base data; train and validation files are included for retraining.
 """
     text = f"""# PI-VLIF dataset: {title}
