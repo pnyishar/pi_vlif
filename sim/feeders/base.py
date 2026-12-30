@@ -94,6 +94,24 @@ class FeederModel(ABC):
         return [n.id for n in self.nodes]
 
     @property
+    def regulators(self) -> list[str]:
+        """Names of the regulators, in the order of every tap tuple."""
+        return []
+
+    @property
+    def source_nodes(self) -> list[int]:
+        """All phases of the reference bus. Only these nodes get power from the grid."""
+        bus = self.nodes[self.slack].bus
+        return [i for i, n in enumerate(self.nodes) if n.bus == bus]
+
+    def requested_injections(self, load_p, load_q, pv_p, vm, va) -> np.ndarray:
+        """Complex nodal injections that the load and PV inputs ask for at the given voltages.
+
+        Leading time dimension on every argument. Written without the solver, to check it.
+        """
+        return np.asarray(pv_p) - np.asarray(load_p) - 1j * np.asarray(load_q)
+
+    @property
     def load_buses(self) -> list[str]:
         """The bus of every entry of load_ids."""
         return [n.bus for n in self.nodes]

@@ -80,6 +80,19 @@ def test_injections_follow_the_sign_convention(f, cases):
     assert st.p_inj.sum() == pytest.approx(st.p_loss) and st.p_loss > 0
 
 
+@pytest.mark.parametrize("tap, side", [(0, "normal"), (6, "high"), (-8, "low")])
+def test_requested_injections_match_the_solver(f, tap, side):
+    """All load types, inside and outside the range where they keep their voltage model."""
+    p, q = f.nominal_load_p * 0.5, f.nominal_load_q * 0.5
+    pv = np.zeros(f.n_nodes)
+    pv[f.node_index("30.2")] = 0.002
+    st = f.solve(p, q, pv, (tap,) * 7, hold_taps=True)
+    assert {"normal": True, "high": st.vm.max() > 1.06, "low": st.vm.min() < 0.94}[side]
+    others = np.setdiff1d(np.arange(f.n_nodes), f.source_nodes)
+    wanted = f.requested_injections(p, q, pv, st.vm, st.va)
+    np.testing.assert_allclose((st.p_inj + 1j * st.q_inj)[others], wanted[others], atol=1e-9)
+
+
 def test_result_depends_only_on_the_arguments(f, cases):
     a = f.solve(*cases[2])
     f.solve(*cases[0])

@@ -44,12 +44,19 @@ def random_snapshots(feeder: FeederModel, cfg: Config):
 
 def evaluate(feeder: FeederModel, states, meas, ref_vm_in_state: bool, dtype=torch.float64) -> np.ndarray:
     """h(x_true) for every state, each with the Ybus of its own tap positions."""
-    out = np.empty((len(states), len(meas)))
-    for taps in dict.fromkeys(s.taps for s in states):
-        rows = [k for k, s in enumerate(states) if s.taps == taps]
-        h = MeasurementFunction.from_feeder(feeder, meas, ref_vm_in_state, taps, dtype)
-        x = h.pack_state(np.stack([states[k].vm for k in rows]), np.stack([states[k].va for k in rows]))
-        out[rows] = h(x).numpy()
+    vm, va = np.stack([s.vm for s in states]), np.stack([s.va for s in states])
+    return evaluate_arrays(feeder, vm, va, [s.taps for s in states], meas, ref_vm_in_state, dtype)
+
+
+def evaluate_arrays(feeder: FeederModel, vm, va, taps, meas, ref_vm_in_state: bool, dtype=torch.float64):
+    """The same for arrays with one row per state; ``taps`` holds one tuple per row."""
+    out = np.empty((len(vm), len(meas)))
+    rows: dict[tuple[int, ...], list[int]] = {}
+    for k, t in enumerate(taps):
+        rows.setdefault(tuple(t), []).append(k)
+    for t, at in rows.items():
+        h = MeasurementFunction.from_feeder(feeder, meas, ref_vm_in_state, t, dtype)
+        out[at] = h(h.pack_state(vm[at], va[at])).numpy()
     return out
 
 

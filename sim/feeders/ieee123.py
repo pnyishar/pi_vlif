@@ -22,6 +22,7 @@ from sim.config import REPO_ROOT, Config
 from sim.feeders.base import Branch, FeederModel, Node, TrueState
 
 _WINDING = 2  # every regulator acts on winding 2
+_EXPONENT = {1: 0, 2: 2, 5: 1}  # OpenDSS load model -> power follows |V|^exponent
 _WHOLE_MATRIX = 2  # BuildYMatrix option; 1 leaves out shunts, 0 does nothing
 
 
@@ -45,11 +46,11 @@ class IEEE123Feeder(FeederModel):
             if name.lower() not in known:
                 raise RuntimeError(f"no transformer {name!r} to leave out")
             self._run(f"Transformer.{name}.enabled=no")
-        self.regulators = list(dss.RegControls.AllNames())
-        if set(self.regulators) != set(control["delay_seconds"]):
-            raise RuntimeError(f"unexpected regulators: {self.regulators}")
+        self._regulators = list(dss.RegControls.AllNames())
+        if set(self._regulators) != set(control["delay_seconds"]):
+            raise RuntimeError(f"unexpected regulators: {self._regulators}")
         self._reg_transformer = []
-        for reg in self.regulators:
+        for reg in self._regulators:
             self._run(f"RegControl.{reg}.maxtapchange={control['maxtapchange']}")
             self._run(f"RegControl.{reg}.delay={control['delay_seconds'][reg]}")
             dss.RegControls.Name(reg)
@@ -62,12 +63,16 @@ class IEEE123Feeder(FeederModel):
         self._run("Set controlmode=static")
 
         self._loads = list(dss.Loads.AllNames())
+        self._load_model: list[tuple] = []  # voltage exponent, delta, phases, kV, (Vlowpu, Vminpu, Vmaxpu)
         self._pv: dict[int, str] = {}
         p, q = [], []
         for name in self._loads:
             dss.Loads.Name(name)
             p.append(dss.Loads.kW())
             q.append(dss.Loads.kvar())
+            self._load_model.append((_EXPONENT[dss.Loads.Model()], bool(dss.Loads.IsDelta()),
+                                     dss.Loads.Phases(), dss.Loads.kV(),
+                                     (self._property("Vlowpu"), dss.Loads.Vminpu(), dss.Loads.Vmaxpu())))
         self.nominal_load_p = np.array(p) / (self.s_base_mva * 1e3)
         self.nominal_load_q = np.array(q) / (self.s_base_mva * 1e3)
 
@@ -90,7 +95,7 @@ class IEEE123Feeder(FeederModel):
         self._y_cache: dict[tuple[int, ...], tuple[sp.csr_matrix, sp.csr_matrix]] = {}
         # Each load's nodes, to turn element powers into nodal injections.
         self._load_nodes = [self._terminal_nodes(f"Load.{n}") for n in self._loads]
-        self._source_nodes = self._terminal_nodes(f"Vsource.{dss.Vsources.Name()}")
+        self._source_terminal = self._terminal_nodes(f"Vsource.{dss.Vsources.Name()}")
 
     # ---- OpenDSS helpers -----------------------------------------------------
     @staticmethod
@@ -98,6 +103,11 @@ class IEEE123Feeder(FeederModel):
         dss.Text.Command(command)
         if dss.Error.Number():
             raise RuntimeError(f"OpenDSS: {command!r}: {dss.Error.Description()}")
+
+    @staticmethod
+    def _property(name: str) -> float:
+        """A numeric property of the active element that has no function of its own."""
+        return float(dss.Properties.Value(name))
 
     def node_index(self, node_id) -> int:
         try:
@@ -164,22 +174,52 @@ class IEEE123Feeder(FeederModel):
     def load_buses(self) -> list[str]:
         return [next(self.nodes[i].bus for i in nodes if i >= 0) for nodes in self._load_nodes]
 
+    @property
+    def regulators(self) -> list[str]:
+        return list(self._regulators)
+
+    def requested_injections(self, load_p, load_q, pv_p, vm, va) -> np.ndarray:
+        """Follows the OpenDSS load rules. A load keeps its voltage model between its own Vminpu
+        and Vmaxpu. Above, it is a constant impedance. Below, its current falls linearly to that
+        of its rated impedance at Vlowpu. Lower voltages than Vlowpu are not covered."""
+        v = np.asarray(vm) * np.exp(1j * np.asarray(va))
+        s = np.array(pv_p, dtype=complex)
+        load = np.asarray(load_p) + 1j * np.asarray(load_q)
+        for k, (nodes, (exponent, delta, phases, kv, limits)) in enumerate(zip(self._load_nodes, self._load_model)):
+            if delta and phases != 1:
+                raise NotImplementedError("three-phase delta load")
+            rated_kv = kv if phases == 1 else kv / np.sqrt(3)
+            for a in nodes[:phases]:
+                b = nodes[1] if delta else -1
+                v_b = v[..., b] if delta else 0.0
+                across = v[..., a] - v_b
+                pu = np.abs(across) * self.v_base_kv[a] / rated_kv
+                low, vmin, vmax = limits
+                amps = np.minimum(pu, vmax) ** (exponent - 1) * np.maximum(pu / vmax, 1.0)
+                sag = low + (vmin ** (exponent - 1) - low) * (pu - low) / (vmin - low)
+                power = load[..., k] / phases * pu * np.where(pu < vmin, sag, amps)
+                current = np.conj(power / across)
+                s[..., a] -= v[..., a] * np.conj(current)
+                if delta:
+                    s[..., b] += v_b * np.conj(current)
+        return s
+
     def _set_taps(self, taps: tuple[int, ...]) -> None:
-        for reg, tap in zip(self.regulators, taps):
+        for reg, tap in zip(self._regulators, taps):
             dss.RegControls.Name(reg)
             dss.RegControls.TapNumber(int(tap))
 
     def _get_taps(self) -> tuple[int, ...]:
         out = []
-        for reg in self.regulators:
+        for reg in self._regulators:
             dss.RegControls.Name(reg)
             out.append(int(dss.RegControls.TapNumber()))
         return tuple(out)
 
     def _checked_taps(self, taps) -> tuple[int, ...]:
-        taps = tuple(int(t) for t in taps) or (0,) * len(self.regulators)
-        if len(taps) != len(self.regulators):
-            raise ValueError(f"expected {len(self.regulators)} tap positions, got {len(taps)}")
+        taps = tuple(int(t) for t in taps) or (0,) * len(self._regulators)
+        if len(taps) != len(self._regulators):
+            raise ValueError(f"expected {len(self._regulators)} tap positions, got {len(taps)}")
         return taps
 
     def _set_pv(self, pv_p: np.ndarray) -> None:
@@ -233,7 +273,7 @@ class IEEE123Feeder(FeederModel):
         s = np.zeros(self.n_nodes, dtype=complex)
         elements = [(f"Load.{n}", k) for n, k in zip(self._loads, self._load_nodes)]
         elements += [(f"Generator.{n}", [i, -1]) for i, n in self._pv.items()]
-        elements.append((f"Vsource.{dss.Vsources.Name()}", self._source_nodes))
+        elements.append((f"Vsource.{dss.Vsources.Name()}", self._source_terminal))
         for full, nodes in elements:
             dss.Circuit.SetActiveElement(full)
             for i, power in zip(nodes, self._powers()):
