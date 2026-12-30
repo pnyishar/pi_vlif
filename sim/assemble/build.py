@@ -22,8 +22,10 @@ from multiprocessing import get_context
 import numpy as np
 import pandas as pd
 
+from sim.assemble.admittance import save_admittances
 from sim.assemble.splits import TEST_SETS, place_episodes, split_rows
 from sim.config import REPO_ROOT, Config, load_config
+from sim.estimation.parallel import read_taps
 from sim.seeding import make_rng
 
 PACKAGES = ("numpy", "scipy", "pandas", "pyarrow", "torch", "pandapower", "opendssdirect.py", "numba")
@@ -127,9 +129,15 @@ def main() -> int:
     noise_free = pd.read_parquet(base / "truth" / "measurements.parquet")[ids]
     rows = split_rows(z.index, cfg)
 
-    y, yf = feeder.ybus(), feeder.yf()
-    np.savez_compressed(out / "Y.npz", **{
-        f"{n}_{k}": getattr(m, k) for n, m in (("ybus", y), ("yf", yf)) for k in ("data", "indices", "indptr", "shape")})
+    taps = read_taps(base)
+    configurations, y_index = np.unique(taps, axis=0, return_inverse=True)
+    save_admittances(out / "Y.npz", feeder, configurations)
+    if feeder.regulators:
+        for name, r in rows.items():
+            frame = pd.DataFrame(taps[r], columns=[f"tap:{x}" for x in feeder.regulators])
+            frame.insert(0, "timestamp", z.index[r])
+            frame["y_index"] = y_index.ravel()[r]
+            frame.to_parquet(out / f"taps_{name}.parquet", index=False)
     (out / "topology.json").write_text(json.dumps({
         "nodes": [n.id for n in feeder.nodes], "reference_node": feeder.nodes[feeder.slack].id,
         "edges": [{"id": b.id, "from": feeder.nodes[b.from_node].id, "to": feeder.nodes[b.to_node].id,
@@ -141,7 +149,8 @@ def main() -> int:
         "state": {"order": "angle of non-reference nodes, then |V| of "
                            + ("all nodes" if cfg.require("state.ref_vm_in_state") else "non-reference nodes"),
                   "ref_vm_in_state": cfg.require("state.ref_vm_in_state")},
-        "bases": {"s_base_mva": feeder.s_base_mva, "v_base_kv": sorted(set(feeder.v_base_kv.tolist()))},
+        "regulators": feeder.regulators,
+        "bases": {"s_base_mva": feeder.s_base_mva, "v_base_kv": sorted({round(v, 6) for v in feeder.v_base_kv.tolist()})},
         "units": "p.u. and radians; injection = generation - load, so a load is a negative injection",
         "time": "each row is the START of a 15-minute interval, local standard time",
         "assignment": json.loads((base / "assignment.json").read_text()),
@@ -158,7 +167,8 @@ def main() -> int:
     # Long sets first keeps the processes evenly loaded.
     order = sorted(TEST_SETS, key=lambda s: ("s5", "mixed", "s3", "s4", "s2", "s1").index(s))
     jobs = [(s, k) for s in order for k in range(cfg.require("splits.test_sets.n_seeds"))]
-    with ProcessPoolExecutor(cfg.require("powerflow.workers"), mp_context=get_context("spawn"),
+    workers = cfg.require("estimation").get("workers", cfg.require("powerflow.workers"))
+    with ProcessPoolExecutor(workers, mp_context=get_context("spawn"),
                              initializer=_start, initargs=(cfg.to_dict(), acfg.to_dict(), rel)) as pool:
         for done in pool.map(_build_test_set, jobs):
             print(done, flush=True)

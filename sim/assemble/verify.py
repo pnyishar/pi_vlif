@@ -10,6 +10,7 @@ import sys
 import numpy as np
 import pandas as pd
 
+from sim.assemble.admittance import load_admittances
 from sim.assemble.splits import TEST_SETS
 from sim.config import REPO_ROOT, Config, load_config
 
@@ -28,7 +29,9 @@ def verify(cfg: Config, acfg: Config) -> int:
         "same_columns_everywhere", "nan_only_where_masked", "no_attack_in_train_or_val", "regular_time_steps",
         "one_day_gap_between_splits", "test_sets_share_time_steps", "attack_adds_to_clean_readings",
         "labels_match_injections", "pmu_never_compromised", "episode_gaps_respected",
-        "attacked_share_in_range", "truth_aligned")}
+        "attacked_share_in_range", "truth_aligned",
+        "virtual_never_compromised", "admittances_reproduce_the_truth")}
+    virtual = np.array([m["device"] == "virtual" for m in meta["measurements"]])
     want = ["timestamp", *ids, *[f"missing:{i}" for i in ids]]
 
     def fail(check, condition):
@@ -72,6 +75,7 @@ def verify(cfg: Config, acfg: Config) -> int:
                  and (y_bus.any(axis=1) == on).all() and ((y["y_scenario"] > 0) == on).all()
                  and ((y["y_stage"] > 0) == on).all() and (y["episode_id"][on] >= 0).all())
             fail("pmu_never_compromised", not hit[:, [i.startswith("pmu") for i in ids]].any())
+            fail("virtual_never_compromised", not a[:, virtual].any())
             start = pd.to_datetime([e["start"] for e in eps])
             end = start + step * np.array([e["steps"] for e in eps])
             fail("episode_gaps_respected", (start[1:] - end[:-1] >= pd.Timedelta(hours=c["min_gap_hours"][kind])).all())
@@ -97,6 +101,9 @@ def verify(cfg: Config, acfg: Config) -> int:
             t = pd.read_parquet(out / "truth" / f"{kind}_{split}.parquet", columns=["timestamp"])["timestamp"]
             fail("truth_aligned", (t.iloc[0], t.iloc[-1]) == span)
 
+    for split in spans:
+        fail("admittances_reproduce_the_truth", _physics_error(out, meta, split, cfg) < cfg.require("powerflow.max_abs_mismatch_pu"))
+
     table = pd.DataFrame(counts).fillna("0.0%")
     bdd = pd.DataFrame(bdd_rows)
     rates = bdd.groupby(["set", "scenario"])[["chi2", "lnr"]].agg(["mean", "std"])
@@ -111,6 +118,40 @@ def verify(cfg: Config, acfg: Config) -> int:
     print(table.to_string(index=False))
     print((rates * 100).round(2).to_string())
     return 0 if all(ok.values()) else 1
+
+
+def _physics_error(out, meta, split: str, cfg: Config, n_steps: int = 300) -> float:
+    """Largest error of injections and flows from the true voltages and Y.npz, using only files
+    of the dataset, against the noise-free readings. Checks evenly spaced steps."""
+    state = pd.read_parquet(out / "truth" / f"state_{split}.parquet")
+    pick = np.unique(np.linspace(0, len(state) - 1, n_steps).astype(int))
+    state = state.iloc[pick]
+    z = pd.read_parquet(out / "truth" / f"measurements_{split}.parquet").iloc[pick]
+    nodes = [n["id"] for n in meta["nodes"]]
+    v = state[[f"vm:{n}" for n in nodes]].to_numpy() * np.exp(1j * state[[f"va:{n}" for n in nodes]].to_numpy())
+    index = np.zeros(len(pick), dtype=int)
+    if meta.get("regulators"):
+        taps = pd.read_parquet(out / f"taps_{split}.parquet").iloc[pick]
+        if not taps["timestamp"].equals(state["timestamp"]):
+            return np.inf
+        index = taps["y_index"].to_numpy()
+        with np.load(out / "Y.npz") as f:
+            if (f["tap_configurations"][index] != taps[[f"tap:{r}" for r in meta["regulators"]]].to_numpy()).any():
+                return np.inf
+    edges = [e for e in json.loads((out / "topology.json").read_text())["edges"] if e["in_service"]]
+    start = [nodes.index(e["from"]) for e in edges]
+    row = {"inj": {n: i for i, n in enumerate(nodes)}, "flow": {e["id"]: i for i, e in enumerate(edges)}}
+    worst = 0.0
+    for k in np.unique(index):
+        at = np.flatnonzero(index == k)
+        ybus, yf = load_admittances(out / "Y.npz", int(k))
+        s = {"inj": v[at] * np.conj((ybus @ v[at].T).T), "flow": v[at][:, start] * np.conj((yf @ v[at].T).T)}
+        for m in meta["measurements"]:
+            part, _, kind = m["type"].partition("_")
+            if part in ("p", "q") and kind in s:
+                got = s[kind][:, row[kind][m["id"].split(":", 1)[1]]]
+                worst = max(worst, np.abs((got.real if part == "p" else got.imag) - z[m["id"]].to_numpy()[at]).max())
+    return float(worst)
 
 
 def _markdown(frame: pd.DataFrame) -> str:
@@ -133,6 +174,37 @@ def write_readme(out, base, meta, report, counts, rates) -> None:
         {"scenario": "S3 slow ramp", "parameters": f"false load up to {acfg['s3_ramp']['load_fraction']}, {acfg['s3_ramp']['n_targets']} buses, ramp of {acfg['s3_ramp']['ramp_steps']} steps, then {acfg['s3_ramp']['hold_steps']} steps held"},
         {"scenario": "S4 coordinated", "parameters": f"false load {acfg['s4_coordinated']['load_fraction']}, {acfg['s4_coordinated']['n_targets']} connected buses, {acfg['s4_coordinated']['duration']} steps"},
         {"scenario": "S5 campaign", "parameters": f"probe {acfg['s5_campaign']['probe']['load_fraction']}, ramp to {acfg['s5_campaign']['ramp']['load_fraction_end']}, strike {acfg['s5_campaign']['strike']['load_fraction']}, cover-up with probability {acfg['s5_campaign']['cover_up']['enabled_probability']}"}])
+    regs = meta.get("regulators") or []
+    s5 = checks[5]
+    if regs:
+        extra_files = """| `taps_<split>.parquet` | Regulator taps per step, known to the operator, and `y_index`: the row of `Y.npz` to use |
+| `Y.npz` | Ybus and from-end branch admittances for every tap configuration, in CSR parts with a shared pattern; `ybus_data[y_index]` holds the values. `sim.assemble.admittance.load_admittances` reads it |"""
+        names = """
+Nodes are bus phases: `47.2` is phase 2 (B) of bus 47. Each phase is a separate reading. Sensors marked
+`virtual` in `meta.json` are zero injections at phases without load or PV, not meters."""
+        sensors = (f"m = {s5['m']} readings for n = {s5['n']} states (redundancy {s5['redundancy']:.2f}). Of these, "
+                   f"{s5['m_metered']} are metered and {s5['m_virtual']} virtual; {s5['m_metered']} metered readings for the "
+                   f"{s5['n'] - s5['m_virtual']} states left by the virtual ones give {s5['metered_redundancy']:.2f}.")
+        taps = (f"\n- **Regulators:** {len(regs)}, with {checks[4]['n_tap_configurations']} tap configurations in the year. Taps carry over from "
+                "step to step. The state estimator knows them.")
+        rules = """
+Targets are buses: every loaded phase of a target bus changes by the same share. Connected buses have no other
+load bus between them. PMU and virtual readings are never changed, and taps keep their true positions. S1 skips
+the reactive power of PV-only phases, which is always zero.
+"""
+        limits = f"""
+- Use float64 for h(x): closed switches have almost no impedance, and float32 errors reach 0.2 p.u.
+- {len(s5['sigma_at_floor'])} P/Q sensors are so small that the noise floor of {cfg['measurement']['noise']['floor_pu']:g} p.u. applies.
+- A stealthy attack changes many readings by far less than their noise; `y_meas` counts them all. Weigh them by
+  size with `truth/attack_*.parquet` if you evaluate which readings were attacked.
+- Bus 610 and its transformer are left out: no load, and its voltage to ground is undetermined."""
+    else:
+        extra_files = ("| `Y.npz` | Ybus and from-end branch admittances in CSR parts: "
+                       "`<ybus or yf>_<data, indices, indptr, shape>` |")
+        sensors = f"m = {s5['m']} readings for n = {s5['n']} states (redundancy {s5['redundancy']:.2f})."
+        names = taps = rules = limits = ""
+    example = next(m["id"] for m in mb if m["type"] == "v_mag"), next(m["id"] for m in mb if m["type"] == "p_flow")
+    kv = f"{', '.join(f'{v:g}' for v in meta['bases']['v_base_kv'])} kV{' line to neutral' if regs else ''}"
     text = f"""# PI-VLIF dataset: {meta['feeder']}
 
 Simulated smart-meter, line-sensor and PMU readings of a distribution feeder over one year
@@ -149,15 +221,15 @@ validation data hold normal operation only.
 | `truth/` | True states, noise-free readings and injected values. **Evaluation only** |
 | `baseline_bdd/` | State estimator, chi-square and LNR results per step (conventional baseline) |
 | `meta.json` | Nodes, sensors with sigma, bases, load/PV assignment, configs, versions, git commit |
-| `Y.npz` | Ybus and from-end branch admittances in CSR parts: `<ybus or yf>_<data, indices, indptr, shape>` |
+{extra_files}
 | `topology.json` | Nodes and edges, including open tie lines |
 
-Reading files have a `timestamp`, one column per sensor (such as `v_mag:18`, `p_flow:1-2`) and a
-`missing:<sensor>` flag. A reading is NaN only where its flag is true.
+Reading files have a `timestamp`, one column per sensor (such as `{example[0]}`, `{example[1]}`) and a
+`missing:<sensor>` flag. A reading is NaN only where its flag is true.{names}
 
 ## Conventions
 
-- Power and voltage in p.u. ({meta['bases']['s_base_mva']:g} MVA, {', '.join(f'{v:g}' for v in meta['bases']['v_base_kv'])} kV), angles in radians.
+- Power and voltage in p.u. ({meta['bases']['s_base_mva']:g} MVA, {kv}), angles in radians.
 - Injection = generation - load, so a load is a negative injection.
 - A timestamp marks the start of its interval, in local standard time.
 
@@ -182,7 +254,7 @@ so their spread does not include the effect of other noise or load years.
   profiles. Each bus's annual P and Q peaks equal its nominal case values. Feeder peak load is {checks[3]['load_p']['peak_MW']:.2f} MW and
   installed PV is {checks[3]['installed_pv_MW']:.2f} MW ({cfg['profiles']['pv_penetration']:.0%} of that peak).
 - **Power flow:** {checks[4]['n_steps']:,} steps, all converged; voltages {checks[4]['vm_min_pu']:.3f}-{checks[4]['vm_max_pu']:.3f} p.u.
-- **Sensors:** m = {checks[5]['m']} readings for n = {checks[5]['n']} states (redundancy {checks[5]['redundancy']:.2f}).
+- **Sensors:** {sensors}{taps}
 - **Noise:** Gaussian with one constant sigma per sensor: the fraction below times the sensor's mean
   absolute true value over the training months. PMU angle, floor and virtual sigma are absolute.
 
@@ -199,7 +271,7 @@ bus's peak net load in the training months; reactive load follows at the nominal
 {_markdown(fractions)}
 
 Episodes are redrawn if they push |V| outside {acfg['common']['plausible_v_range_pu']} p.u. or make a bus without PV appear to generate.
-Minimum hours between episodes: {cfg['splits']['test_sets']['min_gap_hours']}.
+{rules}Minimum hours between episodes: {cfg['splits']['test_sets']['min_gap_hours']}.
 
 Labels: `y_attack` 0/1; `y_scenario` 0 normal, 1-5; `y_stage` 0 normal, 1 probe, 2 ramp, 3 strike, 4 cover-up;
 `y_bus:*` target buses (S1: location of the tampered meters); `y_meas:*` readings changed by more than {acfg['common']['compromised_threshold']:g} p.u.
@@ -217,7 +289,7 @@ Share of steps with an alarm, mean ± standard deviation over the seeds.
 - Nearly all stealthy episodes raise the apparent load. Lowering it would often imply generation without PV.
 - Some falsified loads exceed the bus's training peak, most often in S4 and S5 strikes.
 - Homes are reused across residential buses, so some bus loads are correlated.
-- Commercial loads follow daylight saving time and residential loads appear not to, as in the source data.
+- Commercial loads follow daylight saving time and residential loads appear not to, as in the source data.{limits}
 
 Built from git commit `{meta['git']['commit'][:12]}`{' with uncommitted changes' if meta['git']['uncommitted_changes'] else ''}; config hash `{meta['config_hash'][:12]}`, attack config hash `{meta['attack_config_hash'][:12]}`.
 All {len(report['checks'])} dataset checks: {'passed' if all(report['checks'].values()) else 'FAILED: ' + ', '.join(k for k, v in report['checks'].items() if not v)}.
