@@ -21,18 +21,23 @@ PIPELINE = (  # (step, module)
     (6, "sim.estimation.check"),
     (6, "sim.estimation.parallel"),
     (7, "attacks.check"),
+    (8, "sim.estimation.missing"),  # only for variants with missing readings
     (8, "sim.assemble.build"),
 )
 RESULTS = {  # files of each step that later steps read
     3: ("load_p.parquet", "load_q.parquet", "pv_p.parquet", "assignment.json", "step3_checks.json"),
     4: ("truth/state.parquet", "truth/measurements.parquet", "truth/status.parquet", "step4_checks.json"),
+    5: ("measurements/z.parquet", "measurements/missing.parquet", "measurements/sensors.json", "truth/noise.parquet",
+        "step5_checks.json"),
+    6: ("estimation/clean_test.parquet", "estimation/clean_test_states.parquet", "step6_checks.json"),
+    7: ("step7_checks.json",),
 }
 
 
 def prepare(cfg: Config) -> None:
     """Fresh interim folder with copies (not links, so nothing can write through to the base)."""
     first = cfg.require("variant.first_step")
-    if not 3 <= first <= 5:
+    if not 3 <= first <= 8:
         raise ValueError(f"cannot start a variant at step {first}")
     source, target = interim_dir(cfg, base=True), interim_dir(cfg)
     if target.exists():
@@ -53,6 +58,8 @@ def build(name: str) -> int:
     log = interim_dir(cfg) / "log.txt"
     for step, module in PIPELINE:
         if step < cfg.require("variant.first_step"):
+            continue
+        if module == "sim.estimation.missing" and not cfg.require("measurement.missing_fraction"):
             continue
         start = time.perf_counter()
         with log.open("a") as fh:

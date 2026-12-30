@@ -41,3 +41,30 @@ topology:
   set:
     feeder.switching: {time: "2018-12-01 00:00", close: ["12-22"], open: ["8-9"]}
     attack: {power_flow: fixed_point, tolerance: 1e-12, max_iterations: 60}  # handles a changing Ybus
+
+# Missing readings. The attacks are those of the base dataset; readings are removed afterwards and the
+# state estimator runs again on what is left. "random" loses single readings, "bursts" whole devices.
+missing_10_random:
+  configs: [data_33bus, data_123bus]
+  first_step: 8
+  set: {measurement.missing_fraction: 0.1, measurement.missing: {pattern: random}}
+missing_20_random:
+  configs: [data_33bus]
+  first_step: 8
+  set: {measurement.missing_fraction: 0.2, measurement.missing: {pattern: random}}
+missing_30_random:
+  configs: [data_33bus]
+  first_step: 8
+  set: {measurement.missing_fraction: 0.3, measurement.missing: {pattern: random}}
+missing_10_bursts:
+  configs: [data_33bus, data_123bus]
+  first_step: 8
+  set: {measurement.missing_fraction: 0.1, measurement.missing: {pattern: bursts, outage_hours: [1, 8]}}
+missing_20_bursts:
+  configs: [data_33bus]
+  first_step: 8
+  set: {measurement.missing_fraction: 0.2, measurement.missing: {pattern: bursts, outage_hours: [1, 8]}}
+missing_30_bursts:
+  configs: [data_33bus]
+  first_step: 8
+  set: {measurement.missing_fraction: 0.3, measurement.missing: {pattern: bursts, outage_hours: [1, 8]}}

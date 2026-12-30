@@ -92,8 +92,31 @@ def test_missing_readings_reduce_the_degrees_of_freedom(case):
     assert e.converged and e.dof == 22
     assert np.isnan(e.residual[k]).all() and np.isfinite(e.J)
     zm[:] = np.nan
-    with pytest.raises(ValueError):
-        est.solve(zm)
+    e = est.solve(zm)
+    assert not e.observable and not e.converged and np.isnan(e.J) and not e.chi2_alarm and not e.lnr_alarm
+
+
+def test_observability_with_lost_readings(case):
+    _, est, _, z, noise = case
+    kind = np.array([m.type for m in est.h.measurements])
+    zm = z + noise[7]
+    zm[kind == "q_inj"] = np.nan          # 58 readings cannot determine 65 states
+    assert not est.solve(zm).observable
+    zm = z + noise[7]
+    bus = next(m.index for m in est.h.measurements if m.type == "v_mag")
+    zm[[k for k, m in enumerate(est.h.measurements) if m.type == "q_inj" and m.index == bus]] = np.nan
+    e = est.solve(zm)                     # one lost Q next to a voltage meter and the flow sensors
+    assert e.observable and e.dof == 24
+
+
+def test_a_gap_does_not_break_the_chain(case):
+    _, est, _, z, noise = case
+    zs = z + noise[:4]
+    zs[1] = np.nan
+    out = est.run(zs)
+    assert [e.observable for e in out] == [True, False, True, True]
+    assert all(out[k].converged for k in (0, 2, 3))
+    assert out[2].J == pytest.approx(est.solve(zs[2]).J, rel=1e-6)
 
 
 def test_no_convergence_is_flagged(case):

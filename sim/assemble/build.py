@@ -62,6 +62,8 @@ def _start(cfg_dict: dict, attack_dict: dict, name: str) -> None:
     keep = z.index.isin(full[rows])
     lib.taps = lib.taps[keep]  # the library now works on the shorter test period
     missing = pd.read_parquet(base / "measurements" / "missing.parquet").iloc[rows].to_numpy()
+    if missing.any():  # the attacks still follow from the complete readings, as in the base dataset
+        clean = pd.read_parquet(base / "estimation" / "missing_test.parquet").loc[clean.index]
     _ctx = (cfg, est, ids, lib, z[keep], x_hat[keep], clean[keep], missing, REPO_ROOT / name)
 
 
@@ -88,6 +90,7 @@ def _build_test_set(job: tuple[str, int]) -> dict:
 
     name = f"test_{kind}_seed{k}"
     labels = lib.labels(episodes, z.index, ids).reset_index(drop=True)
+    labels[[f"y_meas:{i}" for i in ids]] *= (~missing).astype(np.int8)  # a lost reading is not falsified
     labels.insert(0, "timestamp", z.index)
     readings_frame(z.index, zv + a, missing, ids).to_parquet(out / f"{name}.parquet", index=False)
     labels.to_parquet(out / "labels" / f"{name}.parquet", index=False)

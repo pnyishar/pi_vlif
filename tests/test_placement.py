@@ -8,7 +8,7 @@ from sim.feeders import load_feeder
 from sim.measurement.build import observability
 from sim.measurement.hx import Measurement, MeasurementFunction
 from sim.measurement.placement import (Sensor, describe, draw_missing_mask, draw_noise,
-                                       place_sensors, sensor_sigma)
+                                       meter_of, place_sensors, sensor_sigma)
 
 
 @pytest.fixture(scope="module")
@@ -62,11 +62,42 @@ def test_noise_is_reproducible_and_virtual_is_exact(cfg):
     assert a[:, 0].std() == pytest.approx(0.5, rel=0.03) and not a[:, 1].any()
 
 
-def test_missing_mask_share(cfg, sensors):
-    assert not draw_missing_mask(sensors, 100, cfg, "x").any()
-    data = cfg.to_dict()
-    data["measurement"]["missing_fraction"] = 0.2
-    assert draw_missing_mask(sensors, 5000, Config(data), "x").mean() == pytest.approx(0.2, abs=0.01)
+def lose(share, pattern):
+    name = "data_33bus" if not share else f"data_33bus:missing_{round(share * 100)}_{pattern}"
+    return load_config(name)
+
+
+@pytest.mark.parametrize("pattern", ["random", "bursts"])
+@pytest.mark.parametrize("share", [0.1, 0.2, 0.3])
+def test_missing_mask_share(feeder, sensors, share, pattern):
+    mask = draw_missing_mask(feeder, sensors, 35040, lose(share, pattern))
+    virtual = np.array([s.device == "virtual" for s in sensors])
+    assert mask[:, ~virtual].mean() == pytest.approx(share, abs=0.01)
+    assert not mask[:, virtual].any()
+    np.testing.assert_array_equal(mask, draw_missing_mask(feeder, sensors, 35040, lose(share, pattern)))
+
+
+def test_base_case_has_no_missing_readings(feeder, sensors, cfg):
+    assert not draw_missing_mask(feeder, sensors, 100, cfg).any()
+
+
+def test_more_random_loss_keeps_the_earlier_losses(feeder, sensors):
+    a, b, c = (draw_missing_mask(feeder, sensors, 2000, lose(s, "random")) for s in (0.1, 0.2, 0.3))
+    assert (b[a]).all() and (c[b]).all()
+
+
+def test_bursts_are_outages_of_whole_devices(feeder, sensors):
+    mask = draw_missing_mask(feeder, sensors, 20000, lose(0.2, "bursts"))
+    groups = {}
+    for k, s in enumerate(sensors):
+        if s.device != "virtual":
+            groups.setdefault(meter_of(feeder, s), []).append(k)
+    assert len(groups) == 1 + 4 + 32                      # PMU, line sensors, smart meters
+    for columns in groups.values():
+        assert (mask[:, columns] == mask[:, columns[:1]]).all()
+        edges = np.flatnonzero(np.diff(np.r_[0, mask[:, columns[0]].astype(int), 0]))
+        lengths = (edges[1::2] - edges[::2])[1:-1]        # the first and last may be cut off
+        assert lengths.min() >= 4 and lengths.max() <= 32  # 1 to 8 hours
 
 
 def test_observability_detects_lost_meters(feeder, sensors):

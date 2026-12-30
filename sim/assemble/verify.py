@@ -32,6 +32,12 @@ def verify(cfg: Config, acfg: Config) -> int:
         "attacked_share_in_range", "truth_aligned",
         "virtual_never_compromised", "admittances_reproduce_the_truth")}
     virtual = np.array([m["device"] == "virtual" for m in meta["measurements"]])
+    wanted_share = cfg.require("measurement.missing_fraction")
+    base_set = processed_dir(cfg, base=True)
+    if wanted_share:
+        ok |= {k: True for k in ("missing_share_as_configured", "virtual_never_missing", "same_attacks_as_base")}
+        real = [f"missing:{m['id']}" for m in meta["measurements"] if m["device"] != "virtual"]
+        exact = [f"missing:{m['id']}" for m in meta["measurements"] if m["device"] == "virtual"]
     want = ["timestamp", *ids, *[f"missing:{i}" for i in ids]]
 
     def fail(check, condition):
@@ -41,6 +47,9 @@ def verify(cfg: Config, acfg: Config) -> int:
         fail("same_columns_everywhere", list(frame.columns) == want)
         fail("nan_only_where_masked", (frame[ids].isna().to_numpy() == frame[want[-len(ids):]].to_numpy()).all())
         fail("regular_time_steps", (frame["timestamp"].diff().iloc[1:] == step).all())
+        if wanted_share:
+            fail("missing_share_as_configured", abs(frame[real].to_numpy().mean() - wanted_share) < 0.01)
+            fail("virtual_never_missing", not frame[exact].to_numpy().any())
 
     counts, spans = [], {}
     for split in ("train", "val"):
@@ -66,12 +75,18 @@ def verify(cfg: Config, acfg: Config) -> int:
             fail("test_sets_share_time_steps", all(x["timestamp"].equals(times) for x in (f, y, b)))
             seen = f[ids].to_numpy()
             fail("attack_adds_to_clean_readings",
-                 np.allclose(seen, clean.loc[times, ids].to_numpy() + a, atol=1e-15, rtol=0, equal_nan=True))
+                 np.allclose(seen, np.where(np.isnan(seen), np.nan, clean.loc[times, ids].to_numpy() + a),
+                             atol=1e-15, rtol=0, equal_nan=True))
             hit = np.abs(a) > limit
+            arrived = hit & ~np.isnan(seen)
+            if wanted_share:
+                same = (base_set / "labels" / f"test_{tag}_episodes.json").read_text()
+                fail("same_attacks_as_base", json.loads(same) == eps and np.array_equal(
+                    pd.read_parquet(base_set / "truth" / f"attack_{tag}.parquet")[ids].to_numpy(), a))
             y_meas = y[[f"y_meas:{i}" for i in ids]].to_numpy()
             on = y["y_attack"].to_numpy() == 1
             y_bus = y.filter(like="y_bus:").to_numpy()
-            fail("labels_match_injections", (hit == y_meas).all() and (hit.any(axis=1) == on).all()
+            fail("labels_match_injections", (arrived == y_meas).all() and (hit.any(axis=1) == on).all()
                  and (y_bus.any(axis=1) == on).all() and ((y["y_scenario"] > 0) == on).all()
                  and ((y["y_stage"] > 0) == on).all() and (y["episode_id"][on] >= 0).all())
             fail("pmu_never_compromised", not hit[:, [i.startswith("pmu") for i in ids]].any())
@@ -80,19 +95,27 @@ def verify(cfg: Config, acfg: Config) -> int:
             end = start + step * np.array([e["steps"] for e in eps])
             fail("episode_gaps_respected", (start[1:] - end[:-1] >= pd.Timedelta(hours=c["min_gap_hours"][kind])).all())
             fail("attacked_share_in_range", low <= on.mean() <= high)
-            per_seed.append({"attacked": int(on.sum()), "episodes": len(eps)})
+            per_seed.append({"attacked": int(on.sum()), "episodes": len(eps),
+                             "hidden": float((~arrived.any(axis=1))[on].mean())})
+            tested = (b["observable"] & b["converged"]).to_numpy() if wanted_share else np.ones(len(b), bool)
+
+            def rates_of(m):
+                """Alarm rates over the steps with an estimate."""
+                m, n = m & tested, int(m.sum())
+                return {"steps": n, "estimated": m.sum() / n,
+                        "chi2": b["chi2_alarm"][m].mean(), "lnr": b["lnr_alarm"][m].mean()}
             for s in np.unique(y["y_scenario"][on]):
                 m = (y["y_scenario"] == s).to_numpy()
-                bdd_rows.append({"set": kind, "scenario": f"S{s}", "seed": k, "steps": int(m.sum()),
-                                 "chi2": b["chi2_alarm"][m].mean(), "lnr": b["lnr_alarm"][m].mean()})
-            bdd_rows.append({"set": kind, "scenario": "normal", "seed": k, "steps": int((~on).sum()),
-                             "chi2": b["chi2_alarm"][~on].mean(), "lnr": b["lnr_alarm"][~on].mean()})
+                bdd_rows.append({"set": kind, "scenario": f"S{s}", "seed": k} | rates_of(m))
+            bdd_rows.append({"set": kind, "scenario": "normal", "seed": k} | rates_of(~on))
         att = np.array([p["attacked"] for p in per_seed])
         counts.append({"set": f"test_{kind}", "seeds": len(per_seed), "steps": len(times),
                        "normal": f"{(len(times) - att).mean():.0f} ± {att.std(ddof=1):.0f}",
                        "attacked": f"{att.mean():.0f} ± {att.std(ddof=1):.0f}",
                        "episodes": f"{np.mean([p['episodes'] for p in per_seed]):.1f}",
-                       "share": f"{att.mean() / len(times):.1%}"})
+                       "share": f"{att.mean() / len(times):.1%}"}
+                      | ({"attacked steps with no falsified reading left":
+                          f"{np.mean([p['hidden'] for p in per_seed]):.1%}"} if wanted_share else {}))
     spans["test"] = (times.iloc[0], times.iloc[-1])
     gap = pd.Timedelta(days=cfg.require("splits.gap_days"))
     fail("one_day_gap_between_splits", all(spans[b][0] - spans[a][1] > gap for a, b in (("train", "val"), ("val", "test"))))
@@ -106,11 +129,12 @@ def verify(cfg: Config, acfg: Config) -> int:
 
     table = pd.DataFrame(counts).fillna("0.0%")
     bdd = pd.DataFrame(bdd_rows)
-    rates = bdd.groupby(["set", "scenario"])[["chi2", "lnr"]].agg(["mean", "std"])
+    rates = bdd.groupby(["set", "scenario"])[["chi2", "lnr", "estimated"]].agg(["mean", "std"])
     report = {"feeder": name, "checks": ok, "spans": {k: [str(t) for t in v] for k, v in spans.items()},
               "counts": counts, "git": meta["git"],
               "bdd_rates": [{"set": s, "scenario": n, "chi2_mean": r["chi2"]["mean"], "chi2_std": r["chi2"]["std"],
-                             "lnr_mean": r["lnr"]["mean"], "lnr_std": r["lnr"]["std"]} for (s, n), r in rates.iterrows()]}
+                             "lnr_mean": r["lnr"]["mean"], "lnr_std": r["lnr"]["std"],
+                             "estimated": r["estimated"]["mean"]} for (s, n), r in rates.iterrows()]}
     (base / "step8_checks.json").write_text(json.dumps(report, indent=2))
     write_readme(out, base, meta, report, table, rates)
     print(json.dumps(ok, indent=1))
@@ -165,9 +189,15 @@ def write_readme(out, base, meta, report, counts, rates) -> None:
     cfg, acfg = meta["config"], meta["attack_config"]
     mb = meta["measurements"]
     spans = report["spans"]
-    bdd = pd.DataFrame([{"test set": s, "steps": n,
-                         "chi-square alarms": f"{r['chi2']['mean']:.1%} ± {r['chi2']['std']:.1%}",
-                         "LNR alarms": f"{r['lnr']['mean']:.1%} ± {r['lnr']['std']:.1%}"} for (s, n), r in rates.iterrows()])
+    gaps = cfg["measurement"]["missing_fraction"]
+
+    def share(r):
+        return "-" if np.isnan(r["mean"]) else f"{r['mean']:.1%} ± {r['std']:.1%}"
+
+    bdd = pd.DataFrame([{"test set": s, "steps": n}
+                        | ({"steps with an estimate": f"{r['estimated']['mean']:.1%}"} if gaps else {})
+                        | {"chi-square alarms": share(r["chi2"]),
+                         "LNR alarms": share(r["lnr"])} for (s, n), r in rates.iterrows()])
     noise = pd.DataFrame([{"quantity": k, "value": v} for k, v in cfg["measurement"]["noise"].items()])
     fractions = pd.DataFrame([
         {"scenario": "S1 random meters", "parameters": f"error {acfg['s1_random']['epsilon_abs']} of the reading, {acfg['s1_random']['n_meters']} meters, {acfg['s1_random']['duration']} steps"},
@@ -216,11 +246,30 @@ the reactive power of PV-only phases, which is always zero.
                        "`<ybus or yf>_<data, indices, indptr, shape>` |")
         sensors = f"m = {s5['m']} readings for n = {s5['n']} states (redundancy {s5['redundancy']:.2f})."
         names = taps = rules = limits = ""
+    lost = observed = ""
+    if gaps:
+        how = cfg["measurement"]["missing"]
+        s8 = json.loads((base / "missing_checks.json").read_text())
+        pattern = ("each reading is lost on its own" if how["pattern"] == "random" else
+                   f"a device (PMU, line sensor or smart meter) stops for {how['outage_hours'][0]}-{how['outage_hours'][1]} hours and all its readings are lost together")
+        lost = (f"\n- **Missing readings:** {gaps:.0%} of all readings, in every split; {pattern}. Attacks were made from the complete "
+                "readings, as in the base dataset, and readings were removed afterwards.")
+        observed = f"""
+The state estimator needs readings that determine every state and leave some redundancy (`observable` in
+`baseline_bdd/`): {s8['observable_share']:.1%} of the test steps. It must also converge (`converged`), which fails when a load is known
+only through noisy voltage readings: {s8['estimated_share']:.1%} of the steps have an estimate. The others have no test result and
+both alarms false. The rates count steps with an estimate only.
+"""
+        limits += """
+- `y_attack` marks a step as attacked even if every falsified reading was lost; the split table shows how often. `y_meas`
+  marks only falsified readings that arrived. `truth/attack_*.parquet` holds the attack before the loss."""
     example = next(m["id"] for m in mb if m["type"] == "v_mag"), next(m["id"] for m in mb if m["type"] == "p_flow")
     kv = f"{', '.join(f'{v:g}' for v in meta['bases']['v_base_kv'])} kV{' line to neutral' if regs else ''}"
     variant = cfg.get("variant")
     title = meta["feeder"] + (f", variant {variant['name']}" if variant else "")
-    if variant and variant["name"].startswith("noise"):
+    if gaps:
+        knows = "Noise and sigma are those of the base dataset."
+    elif variant and variant["name"].startswith("noise"):
         knows = "The state estimator knows the changed noise level: its sigma follows it."
     else:
         knows = "Sigma is recomputed from this variant's own training months, as in the base dataset."
@@ -279,7 +328,7 @@ so their spread does not include the effect of other noise or load years.
   profiles. Each bus's annual P and Q peaks equal its nominal case values. Feeder peak load is {checks[3]['load_p']['peak_MW']:.2f} MW and
   installed PV is {checks[3]['installed_pv_MW']:.2f} MW ({cfg['profiles']['pv_penetration']:.0%} of that peak).
 - **Power flow:** {checks[4]['n_steps']:,} steps, all converged; voltages {checks[4]['vm_min_pu']:.3f}-{checks[4]['vm_max_pu']:.3f} p.u.
-- **Sensors:** {sensors}{taps}
+- **Sensors:** {sensors}{taps}{lost}
 - **Noise:** Gaussian with one constant sigma per sensor: the fraction below times the sensor's mean
   absolute true value over the training months. PMU angle, floor and virtual sigma are absolute.
 
@@ -305,7 +354,7 @@ Steps of an S5 probe without injection are labelled normal but keep their `episo
 ## Conventional bad-data detection
 
 Share of steps with an alarm, mean ± standard deviation over the seeds.
-
+{observed}
 {_markdown(bdd)}
 
 ## Known limits

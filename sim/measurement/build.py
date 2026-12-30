@@ -42,7 +42,7 @@ def main() -> int:
     z_true = truth[ids].to_numpy()
     sigma = sensor_sigma(sensors, z_true[training_rows(truth.index, cfg)], cfg)
     noise = draw_noise(sensors, sigma, len(truth), cfg, feeder.name)
-    missing = draw_missing_mask(sensors, len(truth), cfg, feeder.name)
+    missing = draw_missing_mask(feeder, sensors, len(truth), cfg)
     z = np.where(missing, np.nan, z_true + noise)
 
     status = pd.read_parquet(base / "truth" / "status.parquet")

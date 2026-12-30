@@ -79,10 +79,48 @@ def draw_noise(sensors: Sequence[Sensor], sigma: np.ndarray, n_steps: int, cfg: 
     return noise
 
 
-def draw_missing_mask(sensors: Sequence[Sensor], n_steps: int, cfg: Config, feeder_name: str) -> np.ndarray:
-    """True where a reading is missing. Virtual measurements are never missing."""
-    rng = make_rng(cfg.require("seed"), feeder_name, "missing")
-    mask = rng.random((n_steps, len(sensors))) < cfg.require("measurement.missing_fraction")
+def meter_of(feeder: FeederModel, sensor: Sensor) -> tuple:
+    """The device a reading comes from: one PMU, one smart meter per bus, one sensor per line."""
+    m = sensor.measurement
+    if m.type in ("p_flow", "q_flow"):
+        br = feeder.active_branches[m.index]
+        return sensor.device, feeder.nodes[br.from_node].bus, feeder.nodes[br.to_node].bus
+    return sensor.device, feeder.nodes[m.index].bus
+
+
+def _outages(n_steps: int, share: float, shortest: int, longest: int, rng: np.random.Generator) -> np.ndarray:
+    """True during outages of shortest..longest steps. The time between them is geometric, with the
+    mean that gives this share. Starts long before the first step, so that the share holds from there."""
+    mean = (shortest + longest) / 2
+    lead = 100 * longest
+    out, t = np.zeros(lead + n_steps, bool), 0
+    while t < len(out):
+        t += int(rng.geometric(share / (mean * (1 - share))))
+        length = int(rng.integers(shortest, longest + 1))
+        out[t : t + length] = True
+        t += length
+    return out[lead:]
+
+
+def draw_missing_mask(feeder: FeederModel, sensors: Sequence[Sensor], n_steps: int, cfg: Config) -> np.ndarray:
+    """True where a reading is missing. Virtual measurements are never missing.
+
+    random: every reading is lost on its own. A larger share loses the same readings and more.
+    bursts: a device stops for a while and all its readings are lost together.
+    """
+    share = cfg.require("measurement.missing_fraction")
+    how = cfg.require("measurement").get("missing", {"pattern": "random"})
+    rng = make_rng(cfg.require("seed"), feeder.name, "missing")
+    if how["pattern"] == "random":
+        mask = rng.random((n_steps, len(sensors))) < share
+    elif how["pattern"] == "bursts":
+        per_hour = 60 / cfg.require("profiles.resolution_minutes")
+        shortest, longest = (round(h * per_hour) for h in how["outage_hours"])
+        device = [meter_of(feeder, s) for s in sensors]
+        lost = {d: _outages(n_steps, share, shortest, longest, rng) for d in dict.fromkeys(device)}
+        mask = np.column_stack([lost[d] for d in device])
+    else:
+        raise ValueError(f"unknown missing-data pattern {how['pattern']!r}")
     mask[:, [s.device == "virtual" for s in sensors]] = False
     return mask
 

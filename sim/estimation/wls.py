@@ -5,7 +5,11 @@
 Each step solves the weighted linear problem by QR instead of forming G = H' R^-1 H,
 which would square the condition number. The regulator taps are known to the estimator, so
 every step uses the h(x) of its own tap positions. Virtual measurements are constraints, not
-meters: they count in J but the LNR test does not look for bad data among them. NaN readings are treated as missing.
+meters: they count in J but the LNR test does not look for bad data among them.
+
+NaN readings are treated as missing. A step is observable if the remaining readings determine every
+state (rank of H at the start state) and at least one is redundant. Even then the estimate may not
+converge, because some loads are known only through noisy |V| readings. Neither case is an alarm.
 """
 from __future__ import annotations
 
@@ -39,6 +43,7 @@ class Estimate:
     lnr: float                  # largest normalized residual
     lnr_index: int              # its measurement, -1 if there is none
     lnr_alarm: bool
+    observable: bool = True     # False: too few readings, no estimate and no test
 
 
 @lru_cache(maxsize=None)
@@ -60,6 +65,7 @@ class WLSEstimator:
         self.max_iter = cfg.require("estimation.max_iterations")
         self.confidence = cfg.require("estimation.chi2_confidence")
         self.lnr_limit = cfg.require("estimation.lnr_threshold")
+        self._start_jacobian: np.ndarray | None = None
         self.critical_ratio = cfg.require("estimation.critical_ratio")
 
     def flat_start(self) -> np.ndarray:
@@ -75,12 +81,22 @@ class WLSEstimator:
         jac = self.h.jacobian_numpy(x)[used] / self.sigma[used, None]
         return r, jac
 
+    def observable(self, used: np.ndarray) -> bool:
+        """Numerical observability at the start state, with at least one redundant reading."""
+        if used.sum() <= self.h.n_states:
+            return False
+        if self._start_jacobian is None:
+            self._start_jacobian = self.h.jacobian_numpy(self.flat_start()) / self.sigma[:, None]
+        return bool(np.linalg.matrix_rank(self._start_jacobian[used]) == self.h.n_states)
+
     def solve(self, z: np.ndarray, x0: np.ndarray | None = None) -> Estimate:
         z = np.asarray(z, dtype=float)
         used = np.isfinite(z)
         dof = int(used.sum()) - self.h.n_states
-        if dof <= 0:
-            raise ValueError("no redundancy left: cannot test for bad data")
+        if not used.all() and not self.observable(used):
+            nothing = np.full(len(z), np.nan)
+            return Estimate(np.full(self.h.n_states, np.nan), False, 0, np.nan, dof, np.nan, False, nothing,
+                            nothing.copy(), np.nan, -1, False, False)
         x = self.flat_start() if x0 is None else np.array(x0, dtype=float)
         converged = False
         for iteration in range(1, self.max_iter + 1):
@@ -88,7 +104,10 @@ class WLSEstimator:
             # The last column of R of [H r] is Q'r, so Q itself is not needed here.
             tri = scipy.linalg.qr(np.column_stack([jac, r]), mode="r", overwrite_a=True)[0]
             n = self.h.n_states
-            step = scipy.linalg.solve_triangular(tri[:n, :n], tri[:n, n])
+            try:
+                step = scipy.linalg.solve_triangular(tri[:n, :n], tri[:n, n])
+            except np.linalg.LinAlgError:  # exactly singular away from the start state
+                break
             x = x + step
             if not np.isfinite(x).all():
                 break
@@ -102,9 +121,10 @@ class WLSEstimator:
         residual, normalized = np.full(m, np.nan), np.full(m, np.nan)
         limit = chi2_threshold(dof, self.confidence)
         if not converged:
-            # No valid estimate: raise both alarms, as an operator would.
-            return Estimate(x, False, iterations, np.nan, dof, limit, True, residual, normalized,
-                            np.nan, -1, True)
+            # With every reading at hand this is suspicious: raise both alarms, as an operator would.
+            alarm = bool(used.all())
+            return Estimate(x, False, iterations, np.nan, dof, limit, alarm, residual, normalized,
+                            np.nan, -1, alarm)
         r, jac = self._linearize(x, z, used)
         q = scipy.linalg.qr(jac, mode="economic")[0]
         # Omega = R - H G^-1 H'. In weighted form its diagonal is 1 - sum(Q^2).
@@ -130,6 +150,9 @@ def _run_chain(estimators, z, x0) -> list[Estimate]:
     out = []
     for estimator, row in zip(estimators, z):
         est = estimator.solve(row, x0)
+        if not est.observable:
+            out.append(est)  # keep the last estimate as the start for the next step
+            continue
         if not est.converged and x0 is not None:
             est = estimator.solve(row)  # a poor warm start must not cause a failure
         x0 = est.x if est.converged else None
@@ -177,6 +200,7 @@ def results_frame(estimates: list[Estimate], index, ids: list[str]) -> pd.DataFr
             "lnr": [e.lnr for e in estimates],
             "lnr_measurement": [ids[e.lnr_index] if e.lnr_index >= 0 else "" for e in estimates],
             "lnr_alarm": [e.lnr_alarm for e in estimates],
+            "observable": [e.observable for e in estimates],
         },
         index=index,
     )
