@@ -13,42 +13,65 @@ from sim.feeders.base import FeederModel
 from sim.measurement.hx import MeasurementFunction, all_candidates, solver_values
 from sim.seeding import make_rng
 
+MIN_LOAD_PU = 1e-9  # solver noise at nodes without load is smaller
+
 
 def random_snapshots(feeder: FeederModel, cfg: Config):
-    """Yield (load_p, load_q, pv_p). P, Q and PV vary independently at every node."""
+    """Yield (load_p, load_q, pv_p). P, Q and PV vary independently at every load and site.
+
+    PV sits at the configured buses, or at ``random_pv_nodes`` new load nodes per snapshot.
+    """
     c = cfg.require("hx_check")
     rng = make_rng(cfg.require("seed"), feeder.name, "hx_check")
-    pv_nodes = [feeder.node_index(b) for b in cfg.require("profiles.pv_buses")]
+    n_random = c.get("random_pv_nodes")
+    if n_random:
+        # Loads are the only elements with an injection, apart from the reference bus.
+        st = feeder.solve(feeder.nominal_load_p, feeder.nominal_load_q, np.zeros(feeder.n_nodes))
+        head = feeder.nodes[feeder.slack].bus
+        sites = [i for i, n in enumerate(feeder.nodes) if n.bus != head and st.p_inj[i] < -MIN_LOAD_PU]
+    else:
+        sites = [feeder.node_index(b) for b in cfg.require("profiles.pv_buses")]
     installed = cfg.require("profiles.pv_penetration") * feeder.nominal_load_p.sum()
+    n_loads = len(feeder.load_ids)
     for _ in range(c["n_snapshots"]):
-        p = feeder.nominal_load_p * rng.uniform(*c["load_scale"], feeder.n_nodes)
-        q = feeder.nominal_load_q * rng.uniform(*c["load_scale"], feeder.n_nodes)
+        p = feeder.nominal_load_p * rng.uniform(*c["load_scale"], n_loads)
+        q = feeder.nominal_load_q * rng.uniform(*c["load_scale"], n_loads)
+        nodes = rng.choice(sites, n_random, replace=False) if n_random else sites
         pv = np.zeros(feeder.n_nodes)
-        pv[pv_nodes] = installed / len(pv_nodes) * rng.uniform(*c["pv_scale"], len(pv_nodes))
+        pv[nodes] = installed / len(nodes) * rng.uniform(*c["pv_scale"], len(nodes))
         yield p, q, pv
+
+
+def evaluate(feeder: FeederModel, states, meas, ref_vm_in_state: bool, dtype=torch.float64) -> np.ndarray:
+    """h(x_true) for every state, each with the Ybus of its own tap positions."""
+    out = np.empty((len(states), len(meas)))
+    for taps in dict.fromkeys(s.taps for s in states):
+        rows = [k for k, s in enumerate(states) if s.taps == taps]
+        h = MeasurementFunction.from_feeder(feeder, meas, ref_vm_in_state, taps, dtype)
+        x = h.pack_state(np.stack([states[k].vm for k in rows]), np.stack([states[k].va for k in rows]))
+        out[rows] = h(x).numpy()
+    return out
 
 
 def run_checks(cfg: Config) -> dict:
     feeder = load_feeder(cfg)
     limit = cfg.require("hx_check.max_abs_error_pu")
+    ref_vm = cfg.require("state.ref_vm_in_state")
     meas = all_candidates(feeder)
-    h = MeasurementFunction.from_feeder(feeder, meas, cfg.require("state.ref_vm_in_state"))
     states = [feeder.solve(*s) for s in random_snapshots(feeder, cfg)]
     if not all(s.converged for s in states):
         raise RuntimeError("a random snapshot did not converge")
-    x = h.pack_state(np.stack([s.vm for s in states]), np.stack([s.va for s in states]))
     z = np.stack([solver_values(s, meas) for s in states])
-    err = np.abs(h(x).numpy() - z)
-    h32 = MeasurementFunction.from_feeder(
-        feeder, meas, cfg.require("state.ref_vm_in_state"), dtype=torch.float32)
-    err32 = np.abs(h32(x.float()).numpy() - z)
+    err = np.abs(evaluate(feeder, states, meas, ref_vm) - z)
+    err32 = np.abs(evaluate(feeder, states, meas, ref_vm, torch.float32) - z)
     types = np.array([m.type for m in meas])
     vm = np.stack([s.vm for s in states])
-    return {
+    taps = np.array([s.taps for s in states])
+    report = {
         "feeder": feeder.name,
         "n_snapshots": len(states),
         "n_measurements": len(meas),
-        "n_states": h.n_states,
+        "n_states": 2 * feeder.n_nodes - (1 if ref_vm else 2),
         "vm_range_pu": [float(vm.min()), float(vm.max())],
         "reverse_flow_share": float((z[:, types == "p_flow"] < 0).mean()),
         "limit_pu": limit,
@@ -57,6 +80,14 @@ def run_checks(cfg: Config) -> dict:
         "pass": bool(err.max() < limit),
         "config_hash": cfg.hash(),
     }
+    if taps.size:
+        # What a single fixed Ybus would cost, to show that the taps have to be tracked.
+        one = MeasurementFunction.from_feeder(feeder, meas, ref_vm, states[0].taps)
+        fixed = one(one.pack_state(vm, np.stack([s.va for s in states]))).numpy()
+        report["n_tap_configurations"] = len({s.taps for s in states})
+        report["tap_range"] = {r: [int(a), int(b)] for r, a, b in zip(feeder.regulators, taps.min(0), taps.max(0))}
+        report["max_abs_error_if_taps_were_ignored"] = float(np.abs(fixed - z).max())
+    return report
 
 
 def main() -> int:

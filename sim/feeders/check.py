@@ -33,7 +33,21 @@ def _voltage_summary(f, st) -> dict:
             "source_kw": float(st.p_inj[[i for i, n in enumerate(f.nodes) if n.bus == f.nodes[f.slack].bus]].sum()) * f.s_base_mva * 1e3}
 
 
+def _omission_effect(cfg: Config) -> tuple[float, list[str]]:
+    """Largest voltage change (p.u., as phasors) caused by the omitted transformers, and the lost nodes."""
+    data = cfg.to_dict()
+    data["feeder"]["omitted_transformers"] = []
+    volts = []
+    for c in (Config(data), cfg):  # one at a time: OpenDSS holds a single circuit
+        f = load_feeder(c)
+        st = f.solve(f.nominal_load_p, f.nominal_load_q, np.zeros(f.n_nodes))
+        volts.append(dict(zip((n.id for n in f.nodes), st.vm * np.exp(1j * st.va))))
+    full, kept = volts
+    return max(abs(full[n] - kept[n]) for n in kept), sorted(set(full) - set(kept))
+
+
 def _check_123(cfg: Config) -> dict:
+    effect, omitted = _omission_effect(cfg)
     f = load_feeder(cfg)
     exp, s = cfg.require("feeder.expected"), f.s_base_mva
     pv = np.zeros(f.n_nodes)
@@ -50,11 +64,13 @@ def _check_123(cfg: Config) -> dict:
         "ybus_matches_injections_pu": (kcl, kcl < exp["kcl_max_mismatch_pu"]),
         "yf_matches_flows_pu": (flow, flow < exp["kcl_max_mismatch_pu"]),
         "own_control_vs_reference_taps_pu": (dv, dv <= exp["max_voltage_difference_pu"]),
+        "effect_of_omitted_nodes_pu": (float(effect), effect <= exp["max_omission_effect_pu"]),
         "radial_and_connected": (f"{n_bus} buses, {n_edge} edges", reached == n_bus and n_edge == n_bus - 1),
     }
     phases = f.bus_phases()
     return {
         "feeder": f.name, "s_base_mva": s, "v_base_kv": sorted({round(v, 4) for v in f.v_base_kv}),
+        "omitted_nodes": omitted,
         "reference_node": f.nodes[f.slack].id, "n_buses": n_bus, "n_nodes": f.n_nodes,
         "buses_by_phase_count": {k: sum(len(v) == k for v in phases.values()) for k in (1, 2, 3)},
         "n_branch_conductors": len(f.active_branches), "n_loads": len(f.load_ids),

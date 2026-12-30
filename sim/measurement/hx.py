@@ -153,11 +153,12 @@ class MeasurementFunction(nn.Module):
 
 
 def all_candidates(feeder: FeederModel) -> list[Measurement]:
-    """Every measurable quantity: all node quantities, all flows, substation PMU."""
+    """Every measurable quantity: all node quantities, all flows, and the PMU on every phase of the reference bus."""
     nodes, branches = range(feeder.n_nodes), range(len(feeder.active_branches))
     out = [Measurement(t, i) for t in ("v_mag", "p_inj", "q_inj") for i in nodes]
     out += [Measurement(t, i) for t in BRANCH_TYPES for i in branches]
-    return out + [Measurement(t, feeder.slack) for t in ("pmu_v_mag", "pmu_angle")]
+    head = [i for i in nodes if feeder.nodes[i].bus == feeder.nodes[feeder.slack].bus]
+    return out + [Measurement(t, i) for t in ("pmu_v_mag", "pmu_angle") for i in head]
 
 
 def measurement_id(feeder: FeederModel, m: Measurement) -> str:

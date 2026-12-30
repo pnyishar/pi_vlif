@@ -10,6 +10,7 @@ feeder:
   open_switches:                  # drawn to dummy buses in the DSS file; opened here
     - {line: Sw7, from: "151", to: "300"}
     - {line: Sw8, from: "54", to: "94"}
+  omitted_transformers: [XFM1]    # feeds only bus 610: no load, and ungrounded, so not observable
   regulator_control:              # from the official Run_IEEE123Bus.DSS
     maxtapchange: 1
     delay_seconds: {creg1a: 15, creg2a: 30, creg3a: 30, creg3c: 30, creg4a: 30, creg4b: 30, creg4c: 30}
@@ -19,6 +20,7 @@ feeder:
     load_rel_tol: 0.001
     kcl_max_mismatch_pu: 1e-6     # Ybus x V against the currents of loads and source
     max_voltage_difference_pu: 0.01  # own regulator control against the reference taps
+    max_omission_effect_pu: 1e-5  # voltage change at all other nodes from leaving out XFM1
 
 state:                            # Step 2
   ref_vm_in_state: true           # |V| at the reference node is estimated; its angle is fixed
@@ -27,6 +29,7 @@ hx_check:
   n_snapshots: 50
   load_scale: [0.1, 1.2]          # per-node uniform factor on nominal P and on nominal Q
   pv_scale: [0.0, 1.0]            # per-site uniform factor on installed PV
+  random_pv_nodes: 10             # new random load nodes in every snapshot, not the sites of Step 3
   max_abs_error_pu: 1e-5
 
 profiles:                         # Step 3

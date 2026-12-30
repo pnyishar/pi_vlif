@@ -6,6 +6,8 @@
   and capacitors only. Loads, PV and the source never enter them.
 * All angles are relative to the reference node, because the source has a small impedance
   and bus 150 is therefore not at exactly zero degrees.
+* Bus 610 and its transformer are left out (``omitted_transformers``): no load is connected
+  there, and the delta-delta bank leaves its voltage to ground undetermined.
 * OpenDSS holds one circuit per process, so use one feeder object per process.
 """
 from __future__ import annotations
@@ -38,6 +40,11 @@ class IEEE123Feeder(FeederModel):
         self._opened = cfg.require("feeder.open_switches")
         for sw in self._opened:
             self._run(f"Line.{sw['line']}.enabled=no")
+        known = {t.lower() for t in dss.Transformers.AllNames()}
+        for name in cfg.require("feeder.omitted_transformers"):
+            if name.lower() not in known:
+                raise RuntimeError(f"no transformer {name!r} to leave out")
+            self._run(f"Transformer.{name}.enabled=no")
         self.regulators = list(dss.RegControls.AllNames())
         if set(self.regulators) != set(control["delay_seconds"]):
             raise RuntimeError(f"unexpected regulators: {self.regulators}")

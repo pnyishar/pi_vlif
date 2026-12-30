@@ -104,6 +104,12 @@ def test_dummy_switch_buses_are_removed(f):
     assert f.nodes[f.slack].id == "150.1" and len(f.nominal_load_p) == 91
 
 
+def test_bus_610_is_left_out(f):
+    assert not any(n.bus == "610" for n in f.nodes)
+    assert not any("xfm1" in b.id.lower() for b in f.branches)
+    assert f.n_nodes == 271 and len(f.bus_phases()) == 129
+
+
 def test_bad_inputs(f):
     with pytest.raises(ValueError):
         f.solve(f.nominal_load_p[:-1], f.nominal_load_q, np.zeros(f.n_nodes))
