@@ -99,6 +99,25 @@ class FeederModel(ABC):
         return []
 
     @property
+    def load_nodes(self) -> list[int]:
+        """Nodes with a load on them, in node order."""
+        return [int(i) for i in np.flatnonzero((self.nominal_load_p != 0) | (self.nominal_load_q != 0))]
+
+    def nodes_of_bus(self, bus) -> list[int]:
+        """All phases of a bus."""
+        out = [i for i, n in enumerate(self.nodes) if n.bus == str(bus)]
+        if not out:
+            raise KeyError(f"{self.name}: no bus {bus!r}")
+        return out
+
+    def branch_rows(self, name: str) -> list[int]:
+        """Rows in active_branches of a branch, given its id or its id without the phase."""
+        out = [k for k, b in enumerate(self.active_branches) if name in (b.id, b.id.rpartition(".")[0])]
+        if not out:
+            raise KeyError(f"{self.name}: no active branch {name!r}")
+        return out
+
+    @property
     def source_nodes(self) -> list[int]:
         """All phases of the reference bus. Only these nodes get power from the grid."""
         bus = self.nodes[self.slack].bus

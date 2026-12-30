@@ -67,13 +67,13 @@ powerflow:                        # Step 4
 
 measurement:                      # Step 5
   placement:
-    pmu_at_reference: true        # |V| and angle at the head bus
-    injection_at_all_loads: true  # smart meters: P and Q at every load bus
-    voltage_meter_fraction: 0.50  # share of load buses with |V|, seeded choice
-    feeder_head_branch: null      # to be decided with the 123-bus feeder
-    lateral_head_branches: null
+    pmu_at_reference: true        # |V| and angle at the head bus, all three phases
+    injection_at_all_loads: true  # P and Q at every bus phase with load or PV
+    voltage_meter_fraction: 0.50  # share of load buses with |V| on their metered phases, seeded choice
+    feeder_head_branch: l115      # 149-1, first line after the substation regulator
+    lateral_head_branches: [l13, l61, l67, l68]  # 13-18, 60-62, 67-72, 67-97; all phases each
     n_lateral_range: [3, 5]
-    virtual_zero_injection: true  # P = Q = 0 at buses without load or PV
+    virtual_zero_injection: true  # P = Q = 0 at bus phases without load or PV
   noise:                          # sigma = fraction x mean |true value| over the training months
     v_mag: 0.01
     p_inj: 0.02

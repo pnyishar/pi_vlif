@@ -45,20 +45,28 @@ def main() -> int:
     missing = draw_missing_mask(sensors, len(truth), cfg, feeder.name)
     z = np.where(missing, np.nan, z_true + noise)
 
-    h = MeasurementFunction.from_feeder(feeder, [s.measurement for s in sensors],
-                                        cfg.require("state.ref_vm_in_state"))
+    status = pd.read_parquet(base / "truth" / "status.parquet")
+    taps = status[[f"tap:{r}" for r in feeder.regulators]].to_numpy()
     n = feeder.n_nodes
-    x = h.pack_state(state[:, :n], state[:, n:])
+
+    def observe(i: int) -> dict:
+        h = MeasurementFunction.from_feeder(feeder, [s.measurement for s in sensors],
+                                            cfg.require("state.ref_vm_in_state"), tuple(taps[i]))
+        return {"n_states": h.n_states} | observability(h, h.pack_state(state[i, :n], state[i, n:]), sigma)
+
     order = np.argsort(load)
     states = {"median_load": order[len(order) // 2], "minimum_load": order[0], "peak_load": order[-1]}
-    obs = {k: {"time": str(truth.index[i])} | observability(h, x[i], sigma) for k, i in states.items()}
+    obs = {k: {"time": str(truth.index[i])} | observe(i) for k, i in states.items()}
 
     real = np.array([s.device != "virtual" for s in sensors])
     unit = noise[:, real] / sigma[real]
     m = len(sensors)
+    n_states = obs["median_load"]["n_states"]
+    virtual_error = np.abs(z_true[:, ~real]).max() if (~real).any() else 0.0
     sem = 1 / np.sqrt(len(z))
     checks = {
-        "observable": all(o["rank"] == h.n_states for o in obs.values()),
+        "observable": all(o["rank"] == n_states for o in obs.values()),
+        "virtual_measurements_hold": bool(virtual_error < cfg.require("powerflow.max_abs_mismatch_pu")),
         "sigma_positive": bool((sigma > 0).all()),
         # Five standard errors, for the mean and for the standard deviation of each sensor.
         "noise_mean_is_zero": bool(np.abs(unit.mean(axis=0)).max() < 5 * sem),
@@ -68,11 +76,15 @@ def main() -> int:
     rows = describe(feeder, sensors, sigma)
     by_type = pd.DataFrame(rows).groupby(["device", "type"])["sigma"].agg(["count", "min", "max"])
     report = {
-        "feeder": feeder.name, "m": m, "n": h.n_states, "redundancy": m / h.n_states,
-        "degrees_of_freedom": m - h.n_states, "observability": obs,
+        "feeder": feeder.name, "m": m, "n": n_states, "redundancy": m / n_states,
+        "m_metered": int(real.sum()), "m_virtual": int((~real).sum()),
+        # Virtual measurements act as constraints, so this is the ratio an operator would quote.
+        "metered_redundancy": float(real.sum() / (n_states - (~real).sum())),
+        "max_true_value_at_virtual_pu": float(virtual_error),
+        "degrees_of_freedom": m - n_states, "observability": obs,
         "sensors": {f"{d}/{t}": r.to_dict() for (d, t), r in by_type.iterrows()},
         "sigma_at_floor": [r["id"] for r in rows if r["sigma"] == cfg.require("measurement.noise.floor_pu")],
-        "voltage_meter_buses": [r["bus"] for r in rows if r["type"] == "v_mag"],
+        "voltage_meter_buses": list(dict.fromkeys(r["bus"] for r in rows if r["type"] == "v_mag")),
         "missing_share": float(missing.mean()), "checks": checks, "config_hash": cfg.hash(),
     }
     out = base / "measurements"

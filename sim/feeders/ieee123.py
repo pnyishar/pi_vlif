@@ -171,6 +171,10 @@ class IEEE123Feeder(FeederModel):
         return list(self._loads)
 
     @property
+    def load_nodes(self) -> list[int]:
+        return sorted({i for nodes in self._load_nodes for i in nodes if i >= 0})
+
+    @property
     def load_buses(self) -> list[str]:
         return [next(self.nodes[i].bus for i in nodes if i >= 0) for nodes in self._load_nodes]
 
