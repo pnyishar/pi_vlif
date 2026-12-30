@@ -12,12 +12,12 @@ import pandas as pd
 
 from sim.assemble.admittance import load_admittances
 from sim.assemble.splits import TEST_SETS
-from sim.config import REPO_ROOT, Config, load_config
+from sim.config import Config, interim_dir, load_config, processed_dir
 
 
 def verify(cfg: Config, acfg: Config) -> int:
     name = cfg.require("feeder.name")
-    out, base = REPO_ROOT / "data" / "processed" / name, REPO_ROOT / "data" / "interim" / name
+    out, base = processed_dir(cfg), interim_dir(cfg)
     meta = json.loads((out / "meta.json").read_text())
     ids = [m["id"] for m in meta["measurements"]]
     clean = pd.read_parquet(base / "measurements" / "z.parquet")
@@ -205,8 +205,16 @@ the reactive power of PV-only phases, which is always zero.
         names = taps = rules = limits = ""
     example = next(m["id"] for m in mb if m["type"] == "v_mag"), next(m["id"] for m in mb if m["type"] == "p_flow")
     kv = f"{', '.join(f'{v:g}' for v in meta['bases']['v_base_kv'])} kV{' line to neutral' if regs else ''}"
-    text = f"""# PI-VLIF dataset: {meta['feeder']}
-
+    variant = cfg.get("variant")
+    title = meta["feeder"] + (f", variant {variant['name']}" if variant else "")
+    about = "" if not variant else f"""
+**Variant of the base dataset** (`data/processed/{meta['feeder']}`): {', '.join(f'`{k}` = {v}' for k, v in variant['set'].items())}.
+Seeds are those of the base dataset, so attack times and draws match it unless a plausibility rule decides
+otherwise. The state estimator knows the changed setting (its sigma follows the noise level). Meant for testing a
+model trained on the base data; train and validation files are included for retraining.
+"""
+    text = f"""# PI-VLIF dataset: {title}
+{about}
 Simulated smart-meter, line-sensor and PMU readings of a distribution feeder over one year
 ({cfg['profiles']['year']}, {cfg['profiles']['resolution_minutes']}-minute steps), with false data injection attacks in the test months. Train and
 validation data hold normal operation only.

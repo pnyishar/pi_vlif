@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from sim.config import REPO_ROOT, Config, load_config
+from sim.config import Config, interim_dir, load_config
 from sim.estimation.parallel import estimate_blocks, read_taps
 from sim.estimation.wls import FeederEstimator
 from sim.feeders import load_feeder
@@ -39,7 +39,7 @@ def block_starts(n_total: int, n_blocks: int, length: int, rng: np.random.Genera
 def main() -> int:
     cfg = load_config(sys.argv[1])
     feeder = load_feeder(cfg)
-    base = REPO_ROOT / "data" / "interim" / feeder.name
+    base = interim_dir(cfg)
     est, ids = build_estimator(feeder, cfg, base)
     z = pd.read_parquet(base / "measurements" / "z.parquet")
     taps = read_taps(base)

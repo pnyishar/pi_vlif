@@ -27,7 +27,7 @@ from multiprocessing import get_context
 import numpy as np
 import pandas as pd
 
-from sim.config import REPO_ROOT, Config, load_config
+from sim.config import Config, interim_dir, load_config
 from sim.feeders import load_feeder
 from sim.measurement.check import evaluate_arrays
 from sim.measurement.hx import all_candidates, measurement_id, solver_values
@@ -164,7 +164,7 @@ def summarize(cfg: Config, p, q, g, state, z, status, runtime_s: float) -> dict:
 
 def main() -> int:
     cfg = load_config(sys.argv[1])
-    base = REPO_ROOT / "data" / "interim" / cfg.require("feeder.name")
+    base = interim_dir(cfg)
     p, q, g = (pd.read_parquet(base / f"{x}.parquet") for x in ("load_p", "load_q", "pv_p"))
     start = time.perf_counter()
     state, z, status = simulate(cfg, p, q, g, cfg.require("powerflow.workers"))

@@ -21,7 +21,7 @@ import sys
 import numpy as np
 import pandas as pd
 
-from sim.config import REPO_ROOT, Config, load_config
+from sim.config import Config, interim_dir, load_config
 from sim.feeders import load_feeder
 from sim.feeders.base import FeederModel
 from sim.profiles.download import PLAN, local_path
@@ -178,7 +178,7 @@ def main() -> int:
                      [c for c in kw if c.startswith("com")], list(pv))
     p, q, g, installed = build_bus_series(feeder, cfg, kw, kvar, pv, mapping)
     report = summarize(feeder, cfg, p, q, g, installed, gaps)
-    out = REPO_ROOT / "data" / "interim" / feeder.name
+    out = interim_dir(cfg)
     out.mkdir(parents=True, exist_ok=True)
     for name, frame in (("load_p", p), ("load_q", q), ("pv_p", g)):
         frame.to_parquet(out / f"{name}.parquet")

@@ -55,6 +55,7 @@ def place_sensors(feeder: FeederModel, cfg: Config) -> list[Sensor]:
 def sensor_sigma(sensors: Sequence[Sensor], z_true_reference: np.ndarray, cfg: Config) -> np.ndarray:
     """One constant sigma per sensor, from noise-free values (steps x sensors) of a reference period."""
     noise = cfg.require("measurement.noise")
+    scale = noise.get("scale", 1.0)  # noise-level variants
     typical = np.abs(z_true_reference).mean(axis=0)
     sigma = np.empty(len(sensors))
     for k, s in enumerate(sensors):
@@ -64,6 +65,8 @@ def sensor_sigma(sensors: Sequence[Sensor], z_true_reference: np.ndarray, cfg: C
             sigma[k] = noise["pmu_angle_rad"]
         else:
             sigma[k] = max(noise[s.measurement.type] * typical[k], noise["floor_pu"])
+        if s.device != "virtual":
+            sigma[k] *= scale
     return sigma
 
 

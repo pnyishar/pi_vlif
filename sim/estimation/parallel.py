@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from sim.config import REPO_ROOT, Config, load_config
+from sim.config import Config, interim_dir, load_config
 
 _estimator = None
 
@@ -64,7 +64,7 @@ def estimate_blocks(cfg: Config, base: Path, blocks: list[np.ndarray],
 
 def main() -> int:
     cfg = load_config(sys.argv[1])
-    base = REPO_ROOT / "data" / "interim" / cfg.require("feeder.name")
+    base = interim_dir(cfg)
     z = pd.read_parquet(base / "measurements" / "z.parquet")
     test = z.index.month.isin(cfg.require("splits.test_months"))
     z, taps, n = z[test], read_taps(base)[test], 4 * cfg.require("powerflow.workers")

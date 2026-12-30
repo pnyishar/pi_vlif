@@ -1,0 +1,16 @@
+# Dataset variants (Step 9). Use them as "<config>:<variant>", e.g. data_33bus:noise_x2.
+# Each one is the base config with a few values replaced. Results go to
+# data/interim/variants/<feeder>_<variant> and data/processed/variants/<feeder>_<variant>.
+# "first_step" is the first pipeline step that has to be redone; earlier results are copied.
+noise_x0.5:
+  configs: [data_33bus]
+  first_step: 5
+  set: {measurement.noise.scale: 0.5}   # multiplies the sigma of every metered quantity
+noise_x2:
+  configs: [data_33bus, data_123bus]
+  first_step: 5
+  set: {measurement.noise.scale: 2.0}
+noise_x3:
+  configs: [data_33bus]
+  first_step: 5
+  set: {measurement.noise.scale: 3.0}

@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from sim.config import REPO_ROOT, load_config
+from sim.config import interim_dir, load_config
 from sim.feeders import load_feeder
 from sim.measurement.hx import MeasurementFunction
 from sim.measurement.placement import (describe, draw_missing_mask, draw_noise, place_sensors,
@@ -32,7 +32,7 @@ def observability(h: MeasurementFunction, x: torch.Tensor, sigma: np.ndarray) ->
 def main() -> int:
     cfg = load_config(sys.argv[1])
     feeder = load_feeder(cfg)
-    base = REPO_ROOT / "data" / "interim" / feeder.name
+    base = interim_dir(cfg)
     truth = pd.read_parquet(base / "truth" / "measurements.parquet")
     state = pd.read_parquet(base / "truth" / "state.parquet").to_numpy()
     load = pd.read_parquet(base / "load_p.parquet").sum(axis=1).to_numpy()
@@ -83,7 +83,7 @@ def main() -> int:
         "max_true_value_at_virtual_pu": float(virtual_error),
         "degrees_of_freedom": m - n_states, "observability": obs,
         "sensors": {f"{d}/{t}": r.to_dict() for (d, t), r in by_type.iterrows()},
-        "sigma_at_floor": [r["id"] for r in rows if r["sigma"] == cfg.require("measurement.noise.floor_pu")],
+        "sigma_at_floor": [r["id"] for r in rows if r["sigma"] == cfg.require("measurement.noise.floor_pu") * cfg.require("measurement.noise").get("scale", 1.0)],
         "voltage_meter_buses": list(dict.fromkeys(r["bus"] for r in rows if r["type"] == "v_mag")),
         "missing_share": float(missing.mean()), "checks": checks, "config_hash": cfg.hash(),
     }

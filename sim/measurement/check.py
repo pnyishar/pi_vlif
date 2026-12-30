@@ -7,7 +7,7 @@ import sys
 import numpy as np
 import torch
 
-from sim.config import REPO_ROOT, Config, load_config
+from sim.config import Config, interim_dir, load_config
 from sim.feeders import load_feeder
 from sim.feeders.base import FeederModel
 from sim.measurement.hx import MeasurementFunction, all_candidates, solver_values
@@ -98,8 +98,9 @@ def run_checks(cfg: Config) -> dict:
 
 
 def main() -> int:
-    report = run_checks(load_config(sys.argv[1]))
-    out = REPO_ROOT / "data" / "interim" / report["feeder"] / "step2_checks.json"
+    cfg = load_config(sys.argv[1])
+    report = run_checks(cfg)
+    out = interim_dir(cfg) / "step2_checks.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=2))
     print(json.dumps(report, indent=2))

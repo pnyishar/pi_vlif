@@ -24,7 +24,7 @@ import pandas as pd
 
 from sim.assemble.admittance import save_admittances
 from sim.assemble.splits import TEST_SETS, place_episodes, split_rows
-from sim.config import REPO_ROOT, Config, load_config
+from sim.config import REPO_ROOT, Config, interim_dir, load_config, processed_dir
 from sim.estimation.parallel import read_taps
 from sim.seeding import make_rng
 
@@ -109,13 +109,15 @@ def main() -> int:
     from sim.feeders import load_feeder
 
     feeder = load_feeder(cfg)
-    base = REPO_ROOT / "data" / "interim" / feeder.name
-    rel = f"data/processed/{feeder.name}"
-    out = REPO_ROOT / rel
+    base = interim_dir(cfg)
+    out = processed_dir(cfg)
+    rel = str(out.relative_to(REPO_ROOT))
     if out.exists():
         # Only ever replaces a folder that this program wrote.
         if not (out / "meta.json").is_file():
             raise RuntimeError(f"{out} exists but holds no meta.json; not overwriting it")
+        if "--replace" not in sys.argv:
+            raise RuntimeError(f"{rel} is already built; pass --replace to build it again")
         shutil.rmtree(out)
     for d in ("labels", "truth", "baseline_bdd"):
         (out / d).mkdir(parents=True)
@@ -154,7 +156,7 @@ def main() -> int:
         "units": "p.u. and radians; injection = generation - load, so a load is a negative injection",
         "time": "each row is the START of a 15-minute interval, local standard time",
         "assignment": json.loads((base / "assignment.json").read_text()),
-        "config": cfg.to_dict(), "attack_config": acfg.to_dict(),
+        "variant": cfg.to_dict().get("variant"), "config": cfg.to_dict(), "attack_config": acfg.to_dict(),
         "config_hash": cfg.hash(), "attack_config_hash": acfg.hash(),
         "python": platform.python_version(), "packages": {p: version(p) for p in PACKAGES}, "git": git,
     }, indent=1))

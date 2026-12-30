@@ -73,7 +73,13 @@ class Config:
 
 
 def load_config(name_or_path: str | Path) -> Config:
-    """Load ``configs/<name>.yaml`` or an explicit .yaml path."""
+    """Load ``configs/<name>.yaml`` or an explicit .yaml path.
+
+    ``<name>:<variant>`` applies a variant of configs/variants.yaml to it.
+    """
+    base, _, variant = str(name_or_path).partition(":")
+    if variant:
+        return _apply_variant(load_config(base), base, variant)
     path = Path(name_or_path)
     if path.suffix not in (".yaml", ".yml"):
         path = CONFIG_DIR / f"{name_or_path}.yaml"
@@ -81,3 +87,36 @@ def load_config(name_or_path: str | Path) -> Config:
         raise ConfigError(f"config file not found: {path}")
     with path.open(encoding="utf-8") as fh:
         return Config(yaml.load(fh, Loader=_Loader), source=str(path))
+
+
+def _apply_variant(cfg: Config, base: str, name: str) -> Config:
+    known = load_config("variants").to_dict()
+    if name not in known or base not in known[name]["configs"]:
+        raise ConfigError(f"no variant {name!r} for {base}")
+    data = cfg.to_dict()
+    for key, value in known[name]["set"].items():
+        *path, leaf = key.split(".")
+        section = data
+        for part in path:
+            if not isinstance(section.get(part), dict):
+                raise ConfigError(f"variant {name!r}: no section '{key}' in {base}")
+            section = section[part]
+        section[leaf] = value
+    data["variant"] = {"name": name, "first_step": known[name]["first_step"], "set": known[name]["set"]}
+    return Config(data, source=f"{cfg.source}:{name}")
+
+
+def _folder(cfg: Config, stage: str, base: bool) -> Path:
+    feeder, variant = cfg.require("feeder.name"), cfg.to_dict().get("variant")
+    root = REPO_ROOT / "data" / stage
+    return root / feeder if base or variant is None else root / "variants" / f"{feeder}_{variant['name']}"
+
+
+def interim_dir(cfg: Config, base: bool = False) -> Path:
+    """Folder for intermediate results. ``base=True``: that of the base case of a variant."""
+    return _folder(cfg, "interim", base)
+
+
+def processed_dir(cfg: Config, base: bool = False) -> Path:
+    """Folder of the finished dataset."""
+    return _folder(cfg, "processed", base)

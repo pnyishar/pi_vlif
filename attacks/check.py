@@ -14,7 +14,7 @@ import pandas as pd
 import torch
 
 from attacks.library import SCENARIOS, AttackLibrary
-from sim.config import REPO_ROOT, Config, load_config
+from sim.config import Config, interim_dir, load_config
 from sim.estimation.check import build_estimator
 from sim.estimation.parallel import estimate_blocks, read_taps
 from sim.feeders import load_feeder
@@ -25,7 +25,7 @@ from sim.seeding import make_rng
 def load_context(cfg: Config, attack_cfg: Config):
     """Everything needed to attack the test months: library, readings, estimates, clean results."""
     feeder = load_feeder(cfg)
-    base = REPO_ROOT / "data" / "interim" / feeder.name
+    base = interim_dir(cfg)
     est, ids = build_estimator(feeder, cfg, base)
     truth = pd.read_parquet(base / "truth" / "measurements.parquet")
     injections = truth[[f"p_inj:{n.id}" for n in feeder.nodes]].to_numpy()

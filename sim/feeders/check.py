@@ -7,7 +7,7 @@ import sys
 import networkx as nx
 import numpy as np
 
-from sim.config import REPO_ROOT, Config, load_config
+from sim.config import Config, interim_dir, load_config
 from sim.feeders import load_feeder
 
 
@@ -121,7 +121,7 @@ def _check_33(cfg: Config) -> dict:
 def main() -> int:
     cfg = load_config(sys.argv[1])
     report = run_checks(cfg)
-    out = REPO_ROOT / "data" / "interim" / report["feeder"] / "step1_checks.json"
+    out = interim_dir(cfg) / "step1_checks.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(report, indent=2))
     shown = {k: v for k, v in report.items() if k != "phases_per_bus"}  # long; see the file
