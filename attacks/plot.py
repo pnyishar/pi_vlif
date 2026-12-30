@@ -15,7 +15,7 @@ NAMES = {"s1": "S1 random meter errors", "s2": "S2 stealthy single step", "s3": 
          "s4": "S4 coordinated buses", "s5": "S5 full campaign"}
 
 
-def plot_episode(ep, result, est, feeder, base, clean, labels, path):
+def plot_episode(ep, result, h, feeder, base, clean, labels, path):
     """``result``: (scalar results, states) of the estimator on the attacked measurements."""
     pad = max(8, ep.length // 6)
     rows = np.arange(max(0, ep.start - pad), min(len(clean), ep.start + ep.length + pad))
@@ -25,7 +25,7 @@ def plot_episode(ep, result, est, feeder, base, clean, labels, path):
     x = pd.read_parquet(base / "estimation" / "clean_test_states.parquet").to_numpy()[rows].copy()
     J = clean["J"].to_numpy()[rows].copy()
     x[inside], J[inside] = result[1], result[0]["J"].to_numpy()
-    vm = est.h.unpack_state(torch.from_numpy(x))[0].numpy()
+    vm = h.unpack_state(torch.from_numpy(x))[0].numpy()
     true_vm = truth[[f"vm:{n.id}" for n in feeder.nodes]].to_numpy()
     nodes = np.unique(np.concatenate(ep.targets))
     node = int(nodes[np.abs(vm - true_vm)[inside][:, nodes].max(axis=0).argmax()])
@@ -34,7 +34,7 @@ def plot_episode(ep, result, est, feeder, base, clean, labels, path):
                              height_ratios=[3, 2, 1.4])
     axes[0].plot(t, true_vm[:, node], color=TRUE, lw=2, label="True")
     axes[0].plot(t, vm[:, node], color=SEEN, lw=2, label="Estimated by the operator")
-    axes[0].set_ylabel(f"|V| at bus {feeder.nodes[node].bus} (p.u.)", color=MUTED)
+    axes[0].set_ylabel(f"|V| at bus {feeder.nodes[node].id} (p.u.)", color=MUTED)
     axes[0].legend(frameon=False, ncols=2, loc="lower right", bbox_to_anchor=(1, 1), labelcolor=INK)
     axes[0].set_title(NAMES[ep.scenario], loc="left", color=INK, fontsize=12)
     axes[1].plot(t, J, color=TRUE, lw=1.5)

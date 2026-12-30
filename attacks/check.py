@@ -16,7 +16,7 @@ import torch
 from attacks.library import SCENARIOS, AttackLibrary
 from sim.config import REPO_ROOT, Config, load_config
 from sim.estimation.check import build_estimator
-from sim.estimation.parallel import estimate_blocks
+from sim.estimation.parallel import estimate_blocks, read_taps
 from sim.feeders import load_feeder
 from sim.measurement.placement import place_sensors, training_rows
 from sim.seeding import make_rng
@@ -30,11 +30,13 @@ def load_context(cfg: Config, attack_cfg: Config):
     truth = pd.read_parquet(base / "truth" / "measurements.parquet")
     injections = truth[[f"p_inj:{n.id}" for n in feeder.nodes]].to_numpy()
     peak = (-injections[training_rows(truth.index, cfg)]).max(axis=0)
-    peak[feeder.slack] = 0.0
-    lib = AttackLibrary(feeder, place_sensors(feeder, cfg), est.h, peak, cfg, attack_cfg)
+    peak[feeder.source_nodes] = 0.0
     clean = pd.read_parquet(base / "estimation" / "clean_test.parquet")
     x_hat = pd.read_parquet(base / "estimation" / "clean_test_states.parquet")
     z = pd.read_parquet(base / "measurements" / "z.parquet").loc[clean.index]
+    taps = read_taps(base)[truth.index.isin(clean.index)]
+    lib = AttackLibrary(feeder, place_sensors(feeder, cfg), est.at(taps[0]).h, peak, cfg, attack_cfg,
+                        lambda t: est.at(t).h, taps)
     return feeder, base, est, ids, lib, z, x_hat, clean
 
 
@@ -65,10 +67,13 @@ def main() -> int:
     blocks = [zv[ep.start : ep.start + ep.length] + ep.a for ep in flat]
     # Long episodes first keeps the processes evenly loaded.
     order = np.argsort([-len(b) for b in blocks])
-    done = estimate_blocks(cfg, base, [blocks[i] for i in order])
+    done = estimate_blocks(cfg, base, [blocks[i] for i in order],
+                           [lib.taps[flat[i].start : flat[i].start + flat[i].length] for i in order])
     result = {id(flat[i]): r for i, r in zip(order, done)}
 
-    n_nodes = feeder.n_nodes
+    metered = [(ids.index(f"p_inj:{feeder.nodes[i].id}"), i) for i in range(feeder.n_nodes)
+               if f"p_inj:{feeder.nodes[i].id}" in ids and not lib.virtual[ids.index(f"p_inj:{feeder.nodes[i].id}")]]
+    inj, inj_node = (list(v) for v in zip(*metered))
     report = {"feeder": feeder.name, "scenarios": {}, "config_hash": cfg.hash(), "attack_config_hash": acfg.hash()}
     checks = {}
     for s in SCENARIOS:
@@ -84,15 +89,14 @@ def main() -> int:
             if s == "s1":
                 groups.setdefault(meter_groups(ep, lib.sensors), []).append(frame)
                 continue
-            r = zv[rows] + ep.a - est.h(torch.from_numpy(xv[rows] + ep.c)).numpy()
+            r = zv[rows] + ep.a - lib.evaluate(xv[rows] + ep.c, lib.taps[rows])
             at_shifted.append((((r / est.sigma) ** 2).sum(axis=1) / clean["J"].to_numpy()[rows] - 1)[on])
-            vm0 = est.h.unpack_state(torch.from_numpy(xv[rows]))[0].numpy()
-            vm1 = est.h.unpack_state(torch.from_numpy(xv[rows] + ep.c))[0].numpy()
+            vm0 = lib.h.unpack_state(torch.from_numpy(xv[rows]))[0].numpy()
+            vm1 = lib.h.unpack_state(torch.from_numpy(xv[rows] + ep.c))[0].numpy()
             shift += np.abs(vm1 - vm0).max(axis=1)[on].tolist()
-            inj = [ids.index(f"p_inj:{n.id}") for i, n in enumerate(feeder.nodes) if i != feeder.slack]
             reading = -(zv[rows] + ep.a)[on][:, inj]
-            touched = ep.info["d_load"][on][:, 1:n_nodes] != 0
-            over += ((reading > lib.peak[1:]) & touched).any(axis=1).tolist()
+            touched = ep.info["d_load"][on][:, inj_node] != 0
+            over += ((reading > lib.peak[inj_node]) & touched).any(axis=1).tolist()
             down += int(ep.info["d_load"].sum() < 0)
             for k, v in ep.info["rejected"].items():
                 redraws[k] = redraws.get(k, 0) + v
@@ -133,7 +137,7 @@ def main() -> int:
         ep = max(episodes[s], key=lambda e: 0 if e.c is None else np.abs(e.c).max()) if s != "s1" else next(
             e for e in episodes[s] if meter_groups(e, lib.sensors) == "includes a |V| meter")
         labels = lib.labels([ep], z.index, ids)
-        plot_episode(ep, result[id(ep)], est, feeder, base, clean, labels, base / f"step7_{s}.png")
+        plot_episode(ep, result[id(ep)], lib.h, feeder, base, clean, labels, base / f"step7_{s}.png")
     print(json.dumps(report, indent=2))
     return 0 if all(report["checks"].values()) else 1
 

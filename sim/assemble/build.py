@@ -58,6 +58,7 @@ def _start(cfg_dict: dict, attack_dict: dict, name: str) -> None:
     full = pd.read_parquet(base / "measurements" / "z.parquet", columns=[ids[0]]).index
     rows = split_rows(full, cfg)["test"]
     keep = z.index.isin(full[rows])
+    lib.taps = lib.taps[keep]  # the library now works on the shorter test period
     missing = pd.read_parquet(base / "measurements" / "missing.parquet").iloc[rows].to_numpy()
     _ctx = (cfg, est, ids, lib, z[keep], x_hat[keep], clean[keep], missing, REPO_ROOT / name)
 
@@ -75,7 +76,7 @@ def _build_test_set(job: tuple[str, int]) -> dict:
     for ep in episodes:
         rows = slice(ep.start, ep.start + ep.length)
         a[rows] = ep.a
-        results = results_frame(est.run(np.where(missing[rows], np.nan, zv[rows] + ep.a)), z.index[rows], ids)
+        results = results_frame(est.run(np.where(missing[rows], np.nan, zv[rows] + ep.a), lib.taps[rows]), z.index[rows], ids)
         # Steps without injection keep the clean result exactly.
         on = (ep.a != 0).any(axis=1)
         for col in bdd:

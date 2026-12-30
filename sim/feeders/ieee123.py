@@ -209,6 +209,11 @@ class IEEE123Feeder(FeederModel):
                     s[..., b] += v_b * np.conj(current)
         return s
 
+    def nominal_node_load(self) -> np.ndarray:
+        """A load between two phases draws from both, with a different P and Q at each."""
+        vm, va = self.start_voltage()
+        return -self.requested_injections(self.nominal_load_p, self.nominal_load_q, np.zeros(self.n_nodes), vm, va)
+
     def _set_taps(self, taps: tuple[int, ...]) -> None:
         for reg, tap in zip(self._regulators, taps):
             dss.RegControls.Name(reg)

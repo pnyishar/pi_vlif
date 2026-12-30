@@ -99,6 +99,11 @@ estimation:                       # Step 6
     min_convergence_rate: 0.999
     false_alarm_range: [0.005, 0.02]
 
+attack:                           # Step 7: how the attacker's power flow is solved
+  power_flow: fixed_point         # current injections with a factorised Ybus per tap configuration
+  tolerance: 1e-10                # largest voltage change in the last iteration; rounding is near 3e-12
+  max_iterations: 60
+
 splits:                           # Step 8
   train_months: [1, 2, 3, 4, 5, 6, 7, 8]
   val_months: [9, 10]

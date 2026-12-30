@@ -134,6 +134,10 @@ class FeederModel(ABC):
         """
         return np.asarray(pv_p) - np.asarray(load_p) - 1j * np.asarray(load_q)
 
+    def nominal_node_load(self) -> np.ndarray:
+        """Complex load per node at nominal set-points and unloaded voltages, p.u."""
+        return self.nominal_load_p + 1j * self.nominal_load_q
+
     @property
     def load_buses(self) -> list[str]:
         """The bus of every entry of load_ids."""
