@@ -44,9 +44,9 @@ def _job(args) -> tuple[pd.DataFrame, np.ndarray]:
 
 
 def read_taps(base: Path) -> np.ndarray:
-    """Regulator taps, steps x regulators. No columns on a feeder without regulators."""
+    """Network setting per step (regulator taps or topology). No columns if Ybus never changes."""
     status = pd.read_parquet(base / "truth" / "status.parquet")
-    return status[[c for c in status if c.startswith("tap:")]].to_numpy(dtype=int)
+    return status[[c for c in status if c not in ("converged", "p_loss", "q_loss")]].to_numpy(dtype=int)
 
 
 def estimate_blocks(cfg: Config, base: Path, blocks: list[np.ndarray],

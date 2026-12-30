@@ -34,10 +34,13 @@ from sim.measurement.hx import all_candidates, measurement_id, solver_values
 
 
 def _solve_block(args) -> dict[str, np.ndarray]:
-    cfg_dict, load_p, load_q, pv_p = args
+    cfg_dict, load_p, load_q, pv_p, timetable = args
     feeder = load_feeder(Config(cfg_dict))
     meas = all_candidates(feeder)
-    states = _solve_chain(feeder, zip(load_p, load_q, pv_p), (0,) * len(feeder.regulators))
+    if timetable is not None:
+        states = [feeder.solve(*row, tuple(int(v) for v in t)) for *row, t in zip(load_p, load_q, pv_p, timetable)]
+    else:
+        states = _solve_chain(feeder, zip(load_p, load_q, pv_p), (0,) * len(feeder.regulators))
     return _pack(states, meas)
 
 
@@ -73,13 +76,16 @@ def simulate(cfg: Config, p: pd.DataFrame, q: pd.DataFrame, g: pd.DataFrame, wor
     if not (p.index.equals(q.index) and p.index.equals(g.index)):
         raise ValueError("load and PV series have different time steps")
     blocks = np.array_split(np.arange(len(p)), min(workers, len(p)))
-    jobs = [(cfg.to_dict(), *(x.to_numpy()[b] for x in (p, q, g))) for b in blocks]
+    feeder = load_feeder(cfg)
+    timetable = feeder.schedule(p.index)
+    jobs = [(cfg.to_dict(), *(x.to_numpy()[b] for x in (p, q, g)), None if timetable is None else timetable[b])
+            for b in blocks]
     if workers == 1:
         parts = [_solve_block(j) for j in jobs]
     else:
         with ProcessPoolExecutor(workers, mp_context=get_context("spawn")) as pool:
             parts = list(pool.map(_solve_block, jobs))
-    feeder = load_feeder(cfg)
+    feeder = load_feeder(cfg)  # again: OpenDSS holds one circuit per process
     if feeder.regulators:
         _repair_block_starts(feeder, jobs, parts)
     data = {k: np.concatenate([part[k] for part in parts]) for k in parts[0]}
@@ -90,7 +96,7 @@ def simulate(cfg: Config, p: pd.DataFrame, q: pd.DataFrame, g: pd.DataFrame, wor
     status = pd.DataFrame(data["status"], p.index, ["converged", "p_loss", "q_loss"])
     status["converged"] = status["converged"].astype(bool)
     for k in range(data["taps"].shape[1]):
-        status[f"tap:{feeder.regulators[k]}"] = data["taps"][:, k]
+        status[feeder.setting_columns[k]] = data["taps"][:, k]
     return state, z, status
 
 
@@ -101,7 +107,7 @@ def _repair_block_starts(feeder, jobs, parts) -> None:
     for before, job, part in zip(parts, jobs[1:], parts[1:]):
         good = np.flatnonzero(before["status"][:, 0])
         start = tuple(before["taps"][good[-1]]) if len(good) else (0,) * len(feeder.regulators)
-        fixed = _pack(_solve_chain(feeder, zip(*job[1:]), start, part["taps"]), meas)
+        fixed = _pack(_solve_chain(feeder, zip(*job[1:4]), start, part["taps"]), meas)
         for key, values in fixed.items():
             part[key][: len(values)] = values
 
@@ -114,7 +120,7 @@ def summarize(cfg: Config, p, q, g, state, z, status, runtime_s: float) -> dict:
     low, high = cfg.require("powerflow.voltage_band_pu")
     limit = cfg.require("powerflow.max_abs_mismatch_pu")
 
-    taps = status[[f"tap:{r}" for r in feeder.regulators]].to_numpy()
+    taps = status[feeder.setting_columns].to_numpy()
     meas = all_candidates(feeder)
     hx = evaluate_arrays(feeder, vm[ok], va[ok], taps[ok], meas, cfg.require("state.ref_vm_in_state"))
     hx_error = np.abs(hx - z.to_numpy()[ok]).max()
@@ -136,6 +142,8 @@ def summarize(cfg: Config, p, q, g, state, z, status, runtime_s: float) -> dict:
         "share_of_steps_with_a_tap_change": float(moves.any(axis=1).mean()),
         "regulators": {r: {"min_tap": int(t.min()), "max_tap": int(t.max()), "tap_steps_in_year": int(m.sum())}
                        for r, t, m in zip(feeder.regulators, taps[ok].T, moves.T)}}
+    if feeder.schedule(state.index) is not None:
+        regulation = {"steps_per_topology": np.bincount(taps[:, 0]).tolist()}
     return {
         "feeder": feeder.name,
         "n_steps": len(state),

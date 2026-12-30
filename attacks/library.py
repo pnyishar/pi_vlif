@@ -85,7 +85,9 @@ class AttackLibrary:
         for i in feeder.load_nodes:
             self.nodes_at.setdefault(first.setdefault(feeder.nodes[i].bus, i), []).append(i)
         self.load_nodes = np.array(sorted(self.nodes_at))
-        self.graph = self._load_bus_graph(first)
+        self._first_node = first
+        self._graphs: dict[tuple, nx.Graph] = {}
+        self.graph = self._graph_at(())
         has_pv = cfg.require("profiles.pv_penetration") > 0
         pv = {i for b in cfg.require("profiles.pv_buses") for i in feeder.nodes_of_bus(b)} if has_pv else set()
         self.no_pv = np.array([i not in pv for i in range(feeder.n_nodes)])
@@ -113,10 +115,18 @@ class AttackLibrary:
         self._others = np.array(others)
         self._pf = None if self.fixed_point else MeasurementFunction.from_feeder(feeder, rows, h.ref_vm_in_state)
 
-    def _load_bus_graph(self, first: dict[str, int]) -> nx.Graph:
+    def _graph_at(self, taps: tuple) -> nx.Graph:
+        """Neighbouring load buses at this network setting. Only switching changes them."""
+        closed = self.feeder.closed_branches(taps)
+        key = tuple(b.id for b in closed)
+        if key not in self._graphs:
+            self._graphs[key] = self._load_bus_graph(self._first_node, closed)
+        return self._graphs[key]
+
+    def _load_bus_graph(self, first: dict[str, int], closed) -> nx.Graph:
         """Load buses as nodes; joined if no other load bus lies between them."""
         f = self.feeder
-        buses = nx.Graph([(f.nodes[b.from_node].bus, f.nodes[b.to_node].bus) for b in f.active_branches])
+        buses = nx.Graph([(f.nodes[b.from_node].bus, f.nodes[b.to_node].bus) for b in closed])
         buses.remove_node(f.nodes[f.slack].bus)
         out = nx.Graph()
         out.add_nodes_from(first.values())
@@ -144,7 +154,7 @@ class AttackLibrary:
 
     def _taps_of(self, start: int, stop: int, n_rows: int) -> np.ndarray:
         if self.taps is None:
-            if self.feeder.regulators:
+            if self.feeder.setting_columns:
                 raise AttackError("the library needs the taps of this feeder")
             return np.empty((stop - start, 0), dtype=int)
         if len(self.taps) != n_rows:
@@ -344,6 +354,8 @@ class AttackLibrary:
         if scenario == "s1":
             return self._random_meters(start, z, rng)
         rejected = {}
+        if start < len(x_hat):
+            self.graph = self._graph_at(tuple(self._taps_of(start, start + 1, len(x_hat))[0]))
         for _ in range(self.common["max_redraws"]):
             plan = self._plan(scenario, rng)
             stop = start + len(plan.d_load)

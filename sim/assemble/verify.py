@@ -10,7 +10,7 @@ import sys
 import numpy as np
 import pandas as pd
 
-from sim.assemble.admittance import load_admittances
+from sim.assemble.admittance import load_admittances, setting_file
 from sim.assemble.splits import TEST_SETS
 from sim.config import Config, interim_dir, load_config, processed_dir
 
@@ -130,13 +130,14 @@ def _physics_error(out, meta, split: str, cfg: Config, n_steps: int = 300) -> fl
     nodes = [n["id"] for n in meta["nodes"]]
     v = state[[f"vm:{n}" for n in nodes]].to_numpy() * np.exp(1j * state[[f"va:{n}" for n in nodes]].to_numpy())
     index = np.zeros(len(pick), dtype=int)
-    if meta.get("regulators"):
-        taps = pd.read_parquet(out / f"taps_{split}.parquet").iloc[pick]
+    columns = meta.get("setting_columns", [f"tap:{r}" for r in meta.get("regulators") or []])
+    if columns:
+        taps = pd.read_parquet(out / setting_file(columns, split)).iloc[pick]
         if not taps["timestamp"].equals(state["timestamp"]):
             return np.inf
         index = taps["y_index"].to_numpy()
         with np.load(out / "Y.npz") as f:
-            if (f["tap_configurations"][index] != taps[[f"tap:{r}" for r in meta["regulators"]]].to_numpy()).any():
+            if (f["tap_configurations"][index] != taps[columns].to_numpy()).any():
                 return np.inf
     edges = [e for e in json.loads((out / "topology.json").read_text())["edges"] if e["in_service"]]
     start = [nodes.index(e["from"]) for e in edges]
@@ -198,6 +199,18 @@ the reactive power of PV-only phases, which is always zero.
 - A stealthy attack changes many readings by far less than their noise; `y_meas` counts them all. Weigh them by
   size with `truth/attack_*.parquet` if you evaluate which readings were attacked.
 - Bus 610 and its transformer are left out: no load, and its voltage to ground is undetermined."""
+    elif cfg["feeder"].get("switching"):
+        event = cfg["feeder"]["switching"]
+        extra_files = """| `topology_<split>.parquet` | Topology per step (0 or 1), known to the operator, and `y_index`: the row of `Y.npz` to use |
+| `Y.npz` | Ybus and from-end branch admittances of both topologies, in CSR parts with a shared pattern; `ybus_data[y_index]` holds the values. `sim.assemble.admittance.load_admittances` reads it |"""
+        sensors = f"m = {s5['m']} readings for n = {s5['n']} states (redundancy {s5['redundancy']:.2f})."
+        names = ""
+        taps = (f"\n- **Switching:** at {event['time']}, {', '.join(event['close'])} closes and {', '.join(event['open'])} opens. This is normal "
+                "operation and is labelled so. The state estimator uses the new Ybus from that step on.")
+        rules = ("Connected buses are connected in the topology at the start of the episode. An episode may span the switching.\n")
+        limits = """
+- The switching falls in the test months, so train and validation data hold only the first topology.
+- `topology.json` marks both switched branches as in service; its `switching` entry says which is closed when."""
     else:
         extra_files = ("| `Y.npz` | Ybus and from-end branch admittances in CSR parts: "
                        "`<ybus or yf>_<data, indices, indptr, shape>` |")

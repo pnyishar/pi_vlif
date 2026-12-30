@@ -148,8 +148,8 @@ class FeederEstimator:
 
     def at(self, taps=()) -> WLSEstimator:
         taps = tuple(int(t) for t in taps)
-        if len(taps) != len(self.feeder.regulators):
-            raise ValueError(f"need the taps of {len(self.feeder.regulators)} regulators, got {len(taps)}")
+        if len(taps) != len(self.feeder.setting_columns):
+            raise ValueError(f"need the {len(self.feeder.setting_columns)} values of the network setting, got {len(taps)}")
         if taps not in self._by_taps:
             h = MeasurementFunction.from_feeder(self.feeder, self.measurements,
                                                 self.cfg.require("state.ref_vm_in_state"), taps)

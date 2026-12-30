@@ -46,7 +46,7 @@ def main() -> int:
     z = np.where(missing, np.nan, z_true + noise)
 
     status = pd.read_parquet(base / "truth" / "status.parquet")
-    taps = status[[f"tap:{r}" for r in feeder.regulators]].to_numpy()
+    taps = status[feeder.setting_columns].to_numpy()
     n = feeder.n_nodes
 
     def observe(i: int) -> dict:
@@ -56,6 +56,9 @@ def main() -> int:
 
     order = np.argsort(load)
     states = {"median_load": order[len(order) // 2], "minimum_load": order[0], "peak_load": order[-1]}
+    if feeder.schedule(truth.index) is not None:  # also after the switching
+        after = np.flatnonzero(taps[:, 0] == 1)
+        states["peak_load_new_topology"] = after[np.argmax(load[after])]
     obs = {k: {"time": str(truth.index[i])} | observe(i) for k, i in states.items()}
 
     real = np.array([s.device != "virtual" for s in sensors])

@@ -3,6 +3,7 @@
 Without regulators the file holds one CSR matrix each: <ybus or yf>_<data, indices, indptr, shape>.
 With regulators the sparsity pattern is shared and <ybus or yf>_data has one row per tap
 configuration; ``tap_configurations`` holds the taps of that row and ``regulators`` their names.
+A switching event is stored in the same way, with the topology number in place of the taps.
 """
 from __future__ import annotations
 
@@ -24,9 +25,14 @@ def _shared_pattern(matrices: list[sp.csr_matrix]) -> tuple[np.ndarray, sp.csr_m
     return np.stack([np.asarray(m.tocsr()[r, pattern.indices]).ravel() for m in matrices]), pattern
 
 
+def setting_file(columns: list[str], split: str) -> str:
+    """Name of the file with the network setting of every step."""
+    return f"{'taps' if columns[0].startswith('tap:') else 'topology'}_{split}.parquet"
+
+
 def save_admittances(path: Path, feeder: FeederModel, configurations: np.ndarray) -> None:
     out = {}
-    if not feeder.regulators:
+    if not feeder.setting_columns:
         for name, m in (("ybus", feeder.ybus()), ("yf", feeder.yf())):
             out |= {f"{name}_{k}": getattr(m, k) for k in ("data", "indices", "indptr", "shape")}
     else:
@@ -35,7 +41,7 @@ def save_admittances(path: Path, feeder: FeederModel, configurations: np.ndarray
             data, pattern = _shared_pattern([get(t) for t in taps])
             out |= {f"{name}_data": data, f"{name}_indices": pattern.indices,
                     f"{name}_indptr": pattern.indptr, f"{name}_shape": pattern.shape}
-        out |= {"tap_configurations": np.array(taps), "regulators": np.array(feeder.regulators)}
+        out |= {"tap_configurations": np.array(taps), "regulators": np.array(feeder.regulators or feeder.setting_columns)}
     np.savez_compressed(path, **out)
 
 

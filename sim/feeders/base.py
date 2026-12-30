@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 import networkx as nx
 import numpy as np
+import pandas as pd
 import scipy.sparse as sp
 
 
@@ -122,6 +123,20 @@ class FeederModel(ABC):
         return out
 
     @property
+    def setting_columns(self) -> list[str]:
+        """Column names of the network setting that selects Ybus: one tap per regulator, or the
+        topology number on a feeder with a switching event. ``taps`` tuples follow this order."""
+        return [f"tap:{r}" for r in self.regulators]
+
+    def schedule(self, index: pd.DatetimeIndex) -> np.ndarray | None:
+        """Setting of every step if it follows a timetable, None if regulators decide it."""
+        return None
+
+    def closed_branches(self, taps: tuple[int, ...] = ()) -> list[Branch]:
+        """Branches that are closed at this setting. Differs from active_branches only with switching."""
+        return self.active_branches
+
+    @property
     def source_nodes(self) -> list[int]:
         """All phases of the reference bus. Only these nodes get power from the grid."""
         bus = self.nodes[self.slack].bus
@@ -149,6 +164,8 @@ class FeederModel(ABC):
 
     @property
     def active_branches(self) -> list[Branch]:
+        """Branches with a flow measurement row. With a switching event these are all branches that
+        are closed at some time; the flow of one that is open at the moment is zero."""
         return [b for b in self.branches if b.in_service]
 
     def node_index(self, node_id: str | int) -> int:

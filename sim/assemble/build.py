@@ -22,7 +22,7 @@ from multiprocessing import get_context
 import numpy as np
 import pandas as pd
 
-from sim.assemble.admittance import save_admittances
+from sim.assemble.admittance import save_admittances, setting_file
 from sim.assemble.splits import TEST_SETS, place_episodes, split_rows
 from sim.config import REPO_ROOT, Config, interim_dir, load_config, processed_dir
 from sim.estimation.parallel import read_taps
@@ -134,13 +134,14 @@ def main() -> int:
     taps = read_taps(base)
     configurations, y_index = np.unique(taps, axis=0, return_inverse=True)
     save_admittances(out / "Y.npz", feeder, configurations)
-    if feeder.regulators:
+    if feeder.setting_columns:
         for name, r in rows.items():
-            frame = pd.DataFrame(taps[r], columns=[f"tap:{x}" for x in feeder.regulators])
+            frame = pd.DataFrame(taps[r], columns=feeder.setting_columns)
             frame.insert(0, "timestamp", z.index[r])
             frame["y_index"] = y_index.ravel()[r]
-            frame.to_parquet(out / f"taps_{name}.parquet", index=False)
-    (out / "topology.json").write_text(json.dumps({
+            frame.to_parquet(out / setting_file(feeder.setting_columns, name), index=False)
+    switching = cfg.to_dict()["feeder"].get("switching")
+    (out / "topology.json").write_text(json.dumps(({} if not switching else {"switching": switching}) | {
         "nodes": [n.id for n in feeder.nodes], "reference_node": feeder.nodes[feeder.slack].id,
         "edges": [{"id": b.id, "from": feeder.nodes[b.from_node].id, "to": feeder.nodes[b.to_node].id,
                    "kind": b.kind, "in_service": b.in_service, "is_tie": b.is_tie} for b in feeder.branches]}, indent=1))
@@ -151,7 +152,7 @@ def main() -> int:
         "state": {"order": "angle of non-reference nodes, then |V| of "
                            + ("all nodes" if cfg.require("state.ref_vm_in_state") else "non-reference nodes"),
                   "ref_vm_in_state": cfg.require("state.ref_vm_in_state")},
-        "regulators": feeder.regulators,
+        "regulators": feeder.regulators, "setting_columns": feeder.setting_columns,
         "bases": {"s_base_mva": feeder.s_base_mva, "v_base_kv": sorted({round(v, 6) for v in feeder.v_base_kv.tolist()})},
         "units": "p.u. and radians; injection = generation - load, so a load is a negative injection",
         "time": "each row is the START of a 15-minute interval, local standard time",
