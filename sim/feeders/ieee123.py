@@ -160,6 +160,10 @@ class IEEE123Feeder(FeederModel):
     def load_ids(self) -> list[str]:
         return list(self._loads)
 
+    @property
+    def load_buses(self) -> list[str]:
+        return [next(self.nodes[i].bus for i in nodes if i >= 0) for nodes in self._load_nodes]
+
     def _set_taps(self, taps: tuple[int, ...]) -> None:
         for reg, tap in zip(self.regulators, taps):
             dss.RegControls.Name(reg)

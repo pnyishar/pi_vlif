@@ -94,6 +94,11 @@ class FeederModel(ABC):
         return [n.id for n in self.nodes]
 
     @property
+    def load_buses(self) -> list[str]:
+        """The bus of every entry of load_ids."""
+        return [n.bus for n in self.nodes]
+
+    @property
     def n_nodes(self) -> int:
         return len(self.nodes)
 

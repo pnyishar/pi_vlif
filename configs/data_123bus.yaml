@@ -49,10 +49,12 @@ profiles:                         # Step 3
   n_residential: 50
   n_commercial: 10
   n_pv: 3
-  pv_penetration: 0.40            # installed PV / feeder peak load
+  commercial_min_nominal_kw: 75   # buses at or above this (all phases) get one commercial profile
+  homes_per_residential_bus: 8    # distinct homes summed at each other load bus
+  pv_penetration: 0.40            # installed PV / feeder coincident peak load over the year
   pv_power_factor: 1.0
   plot_weeks: {summer: "2018-07-09", winter: "2018-01-08"}
-  pv_buses: null                  # ~10 buses, to be proposed and approved in Step 3
+  pv_buses: [16, 30, 33, 39, 51, 66, 83, 95, 100, 113]  # equal capacity each, split over the phases
 
 powerflow:                        # Step 4
   solver:                         # OpenDSS
