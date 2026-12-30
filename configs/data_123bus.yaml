@@ -87,6 +87,7 @@ measurement:                      # Step 5
   missing_fraction: 0.0
 
 estimation:                       # Step 6
+  workers: 2                      # processes; four were no faster than two on this machine
   tolerance: 1e-6
   max_iterations: 20
   chi2_confidence: 0.99

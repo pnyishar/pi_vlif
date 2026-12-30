@@ -91,6 +91,7 @@ class MeasurementFunction(nn.Module):
                 raise ValueError(f"index out of range: {m}")
             select.append(offset[m.type] + m.index)
         index("_select", select)
+        self._closed_form = None  # filled on first use of jacobian_numpy
 
     @classmethod
     def from_feeder(cls, feeder: FeederModel, measurements, ref_vm_in_state: bool,
@@ -150,6 +151,54 @@ class MeasurementFunction(nn.Module):
         for _ in range(x.dim() - 1):
             jac = torch.func.vmap(jac)
         return jac(x)
+
+
+    def jacobian_numpy(self, x: np.ndarray) -> np.ndarray:
+        """The same dh/dx for one state from the closed-form derivatives. Much faster, no autograd.
+
+        With S_i = V_i conj(I_i) and I = Y V:
+            dS_i/dva_k = -j V_i conj(Y_ik V_k) + [i = k] j S_i
+            dS_i/dvm_k =    V_i conj(Y_ik V_k) / |V_k| + [i = k] S_i / |V_i|
+        """
+        if self._closed_form is None:
+            self._closed_form = self._prepare_closed_form()
+        parts, direct = self._closed_form
+        n = self.n_nodes
+        vm, va = (t.numpy() for t in self.unpack_state(torch.from_numpy(np.asarray(x, dtype=float))))
+        v = vm * np.exp(1j * va)
+        jac = np.zeros((self.n_measurements, 2 * n))
+        for y, at, (p_rows, p_out), (q_rows, q_out) in parts:
+            t = v[at, None] * np.conj(y * v)
+            s = t.sum(axis=1)
+            d_va, d_vm = -1j * t, t / vm
+            k = np.arange(len(at))
+            d_va[k, at] += 1j * s
+            d_vm[k, at] += s / vm[at]
+            jac[p_out, :n], jac[p_out, n:] = d_va.real[p_rows], d_vm.real[p_rows]
+            jac[q_out, :n], jac[q_out, n:] = d_va.imag[q_rows], d_vm.imag[q_rows]
+        jac[direct] = 1.0
+        return jac[:, np.concatenate([self._va_nodes.numpy(), n + self._vm_nodes.numpy()])]
+
+    def _prepare_closed_form(self):
+        """Only the metered rows of Ybus and Yf, and where their values go in the output."""
+        parts = []
+        start = self._from.numpy()
+        for g, b, p_type, q_type in ((self._g, self._b, "p_inj", "q_inj"), (self._gf, self._bf, "p_flow", "q_flow")):
+            used = sorted({m.index for m in self.measurements if m.type in (p_type, q_type)})
+            if not used:
+                continue
+            place = {i: r for r, i in enumerate(used)}
+
+            def rows(kind):
+                hit = [(place[m.index], k) for k, m in enumerate(self.measurements) if m.type == kind]
+                return tuple(np.array(hit, dtype=int).reshape(-1, 2).T)
+
+            y = (g.double().numpy() + 1j * b.double().numpy())[used]
+            at = np.array(used) if p_type == "p_inj" else start[used]
+            parts.append((y, at, rows(p_type), rows(q_type)))
+        direct = [(k, m.index + (0 if m.type == "pmu_angle" else self.n_nodes))
+                  for k, m in enumerate(self.measurements) if m.type in ("v_mag", "pmu_v_mag", "pmu_angle")]
+        return parts, tuple(np.array(direct, dtype=int).reshape(-1, 2).T)
 
 
 def all_candidates(feeder: FeederModel) -> list[Measurement]:

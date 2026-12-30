@@ -14,7 +14,8 @@ from __future__ import annotations
 import os
 
 # One thread per worker process. Must be set before numpy loads.
-for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS"):
+for _var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS",
+             "VECLIB_MAXIMUM_THREADS"):
     os.environ.setdefault(_var, "1")
 
 import json

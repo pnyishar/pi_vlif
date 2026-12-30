@@ -98,6 +98,10 @@ class FeederModel(ABC):
         """Names of the regulators, in the order of every tap tuple."""
         return []
 
+    def start_voltage(self, taps: tuple[int, ...] = ()) -> tuple[np.ndarray, np.ndarray]:
+        """(|V|, angle) to start an estimate from when there is no earlier one."""
+        return np.ones(self.n_nodes), np.zeros(self.n_nodes)
+
     @property
     def load_nodes(self) -> list[int]:
         """Nodes with a load on them, in node order."""

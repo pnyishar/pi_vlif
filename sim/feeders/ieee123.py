@@ -17,6 +17,7 @@ from collections import deque
 import numpy as np
 import opendssdirect as dss
 import scipy.sparse as sp
+import scipy.sparse.linalg  # noqa: F401  (sp.linalg)
 
 from sim.config import REPO_ROOT, Config
 from sim.feeders.base import Branch, FeederModel, Node, TrueState
@@ -338,6 +339,17 @@ class IEEE123Feeder(FeederModel):
 
     def yf(self, taps=()) -> sp.csr_matrix:
         return self._admittances(taps)[1].copy()
+
+    def start_voltage(self, taps=()) -> tuple[np.ndarray, np.ndarray]:
+        """Voltages of the unloaded feeder: right phase angles and regulator ratios."""
+        y = self._admittances(taps)[0].tocsc()
+        head = self.source_nodes
+        rest = np.setdiff1d(np.arange(self.n_nodes), head)
+        v = np.zeros(self.n_nodes, dtype=complex)
+        v[head] = [self.slack_vm * np.exp(-2j * np.pi / 3 * (self.nodes[i].phase - self.nodes[self.slack].phase))
+                   for i in head]
+        v[rest] = sp.linalg.spsolve(y[rest][:, rest], -y[rest][:, head] @ v[head])
+        return np.abs(v), np.angle(v)
 
     # ---- topology ------------------------------------------------------------
     def bus_phases(self) -> dict[str, list[int]]:

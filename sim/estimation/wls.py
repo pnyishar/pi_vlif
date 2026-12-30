@@ -3,10 +3,13 @@
     minimise J(x) = sum(((z - h(x)) / sigma)^2)   by Gauss-Newton
 
 Each step solves the weighted linear problem by QR instead of forming G = H' R^-1 H,
-which would square the condition number. NaN readings are treated as missing.
+which would square the condition number. The regulator taps are known to the estimator, so
+every step uses the h(x) of its own tap positions. Virtual measurements are constraints, not
+meters: they count in J but the LNR test does not look for bad data among them. NaN readings are treated as missing.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -17,7 +20,9 @@ import torch
 from scipy.stats import chi2
 
 from sim.config import Config
+from sim.feeders.base import FeederModel
 from sim.measurement.hx import MeasurementFunction
+from sim.measurement.placement import Sensor
 
 
 @dataclass(frozen=True)
@@ -30,7 +35,7 @@ class Estimate:
     chi2_threshold: float
     chi2_alarm: bool
     residual: np.ndarray        # z - h(x), NaN where the reading is missing
-    normalized: np.ndarray      # |r| / sqrt(Omega_ii), NaN if missing or critical
+    normalized: np.ndarray      # |r| / sqrt(Omega_ii), NaN if missing, critical or virtual
     lnr: float                  # largest normalized residual
     lnr_index: int              # its measurement, -1 if there is none
     lnr_alarm: bool
@@ -42,8 +47,12 @@ def chi2_threshold(dof: int, confidence: float) -> float:
 
 
 class WLSEstimator:
-    def __init__(self, h: MeasurementFunction, sigma: np.ndarray, cfg: Config):
+    def __init__(self, h: MeasurementFunction, sigma: np.ndarray, cfg: Config, start: np.ndarray | None = None,
+                 virtual: np.ndarray | None = None):
+        """``start`` is the state to begin from without an earlier estimate; default 1 p.u., 0 rad."""
         self.h = h
+        self.start = start
+        self.metered = np.ones(h.n_measurements, bool) if virtual is None else ~np.asarray(virtual, bool)
         self.sigma = np.asarray(sigma, dtype=float)
         if self.sigma.shape != (h.n_measurements,) or not (self.sigma > 0).all():
             raise ValueError("need one positive sigma per measurement")
@@ -54,6 +63,8 @@ class WLSEstimator:
         self.critical_ratio = cfg.require("estimation.critical_ratio")
 
     def flat_start(self) -> np.ndarray:
+        if self.start is not None:
+            return self.start.copy()
         n = self.h.n_nodes
         return self.h.pack_state(np.ones(n), np.zeros(n)).numpy()
 
@@ -61,7 +72,7 @@ class WLSEstimator:
         """Weighted residual and Jacobian of the available measurements."""
         xt = torch.from_numpy(x)
         r = (z - self.h(xt).numpy())[used] / self.sigma[used]
-        jac = self.h.jacobian(xt).numpy()[used] / self.sigma[used, None]
+        jac = self.h.jacobian_numpy(x)[used] / self.sigma[used, None]
         return r, jac
 
     def solve(self, z: np.ndarray, x0: np.ndarray | None = None) -> Estimate:
@@ -74,8 +85,10 @@ class WLSEstimator:
         converged = False
         for iteration in range(1, self.max_iter + 1):
             r, jac = self._linearize(x, z, used)
-            q, tri = scipy.linalg.qr(jac, mode="economic")
-            step = scipy.linalg.solve_triangular(tri, q.T @ r)
+            # The last column of R of [H r] is Q'r, so Q itself is not needed here.
+            tri = scipy.linalg.qr(np.column_stack([jac, r]), mode="r", overwrite_a=True)[0]
+            n = self.h.n_states
+            step = scipy.linalg.solve_triangular(tri[:n, :n], tri[:n, n])
             x = x + step
             if not np.isfinite(x).all():
                 break
@@ -97,7 +110,8 @@ class WLSEstimator:
         # Omega = R - H G^-1 H'. In weighted form its diagonal is 1 - sum(Q^2).
         omega = 1.0 - (q**2).sum(axis=1)
         with np.errstate(divide="ignore", invalid="ignore"):
-            rn = np.where(omega > self.critical_ratio, np.abs(r) / np.sqrt(omega), np.nan)
+            testable = (omega > self.critical_ratio) & self.metered[used]
+            rn = np.where(testable, np.abs(r) / np.sqrt(omega), np.nan)
         residual[used] = r * self.sigma[used]
         normalized[used] = rn
         J = float(r @ r)
@@ -109,14 +123,45 @@ class WLSEstimator:
 
     def run(self, z: np.ndarray, x0: np.ndarray | None = None) -> list[Estimate]:
         """Estimate consecutive steps, each warm-started from the last converged one."""
-        out = []
-        for row in z:
-            est = self.solve(row, x0)
-            if not est.converged and x0 is not None:
-                est = self.solve(row)  # a poor warm start must not cause a failure
-            x0 = est.x if est.converged else None
-            out.append(est)
-        return out
+        return _run_chain([self] * len(z), z, x0)
+
+
+def _run_chain(estimators, z, x0) -> list[Estimate]:
+    out = []
+    for estimator, row in zip(estimators, z):
+        est = estimator.solve(row, x0)
+        if not est.converged and x0 is not None:
+            est = estimator.solve(row)  # a poor warm start must not cause a failure
+        x0 = est.x if est.converged else None
+        out.append(est)
+    return out
+
+
+class FeederEstimator:
+    """One WLSEstimator per tap configuration, built when first needed."""
+
+    def __init__(self, feeder: FeederModel, sensors: Sequence[Sensor], sigma: np.ndarray, cfg: Config):
+        self.feeder, self.sigma, self.cfg = feeder, sigma, cfg
+        self.measurements = [s.measurement for s in sensors]
+        self.virtual = np.array([s.device == "virtual" for s in sensors])
+        self._by_taps: dict[tuple[int, ...], WLSEstimator] = {}
+
+    def at(self, taps=()) -> WLSEstimator:
+        taps = tuple(int(t) for t in taps)
+        if len(taps) != len(self.feeder.regulators):
+            raise ValueError(f"need the taps of {len(self.feeder.regulators)} regulators, got {len(taps)}")
+        if taps not in self._by_taps:
+            h = MeasurementFunction.from_feeder(self.feeder, self.measurements,
+                                                self.cfg.require("state.ref_vm_in_state"), taps)
+            start = h.pack_state(*self.feeder.start_voltage(taps)).numpy()
+            self._by_taps[taps] = WLSEstimator(h, self.sigma, self.cfg, start, self.virtual)
+        return self._by_taps[taps]
+
+    def run(self, z: np.ndarray, taps: np.ndarray, x0: np.ndarray | None = None) -> list[Estimate]:
+        """Consecutive steps with one row of taps each, warm-started across tap changes."""
+        if len(z) != len(taps):
+            raise ValueError("need one row of taps per step")
+        return _run_chain([self.at(t) for t in taps], z, x0)
 
 
 def results_frame(estimates: list[Estimate], index, ids: list[str]) -> pd.DataFrame:

@@ -55,6 +55,11 @@ def test_state_size_and_round_trip(feeder, h, solved):
     np.testing.assert_allclose(va.numpy(), solved[0].va, atol=1e-15)
 
 
+def test_closed_form_jacobian_equals_autodiff(h, solved):
+    x = h.pack_state(solved[1].vm, solved[1].va)
+    np.testing.assert_allclose(h.jacobian_numpy(x.numpy()), h.jacobian(x).numpy(), atol=1e-10)
+
+
 def test_batch_equals_single(h, solved):
     x = torch.stack([h.pack_state(s.vm, s.va) for s in solved])
     np.testing.assert_allclose(h(x).numpy(), torch.stack([h(xi) for xi in x]).numpy(), atol=1e-12)
