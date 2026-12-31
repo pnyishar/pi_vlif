@@ -1,0 +1,7 @@
+# Step 10: python -m sim.report
+output_dir: data/report           # generated, not in git; the datasets are only read
+figure_formats: [pdf, png]
+feeders: [data_33bus, data_123bus] # base configs; their variants come from variants.yaml
+example_seed: 0                   # test set from which the example episodes are drawn
+min_estimated_steps: 50           # fewer attacked steps with an estimate per test set: no rate is shown
+max_rel_difference: 1e-6          # recomputed values against those stored in the datasets
