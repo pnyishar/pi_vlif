@@ -8,7 +8,7 @@ every step uses the h(x) of its own tap positions. Virtual measurements are cons
 meters: they count in J but the LNR test does not look for bad data among them.
 
 NaN readings are treated as missing. A step is observable if the remaining readings determine every
-state (rank of H at the start state) and at least one is redundant. Even then the estimate may not
+state (see WLSEstimator.observable) and at least one is redundant. Even then the estimate may not
 converge, because some loads are known only through noisy |V| readings. Neither case is an alarm.
 """
 from __future__ import annotations
@@ -23,7 +23,7 @@ import scipy.linalg
 import torch
 from scipy.stats import chi2
 
-from sim.config import Config
+from sim.config import Config, load_config
 from sim.feeders.base import FeederModel
 from sim.measurement.hx import MeasurementFunction
 from sim.measurement.placement import Sensor
@@ -65,7 +65,9 @@ class WLSEstimator:
         self.max_iter = cfg.require("estimation.max_iterations")
         self.confidence = cfg.require("estimation.chi2_confidence")
         self.lnr_limit = cfg.require("estimation.lnr_threshold")
-        self._start_jacobian: np.ndarray | None = None
+        self.min_accuracy_left = load_config("observability").require("min_accuracy_left")
+        self._q: np.ndarray | None = None
+        self._known: dict[bytes, bool] = {}  # attacks do not change which readings are there
         self.critical_ratio = cfg.require("estimation.critical_ratio")
 
     def flat_start(self) -> np.ndarray:
@@ -82,12 +84,28 @@ class WLSEstimator:
         return r, jac
 
     def observable(self, used: np.ndarray) -> bool:
-        """Numerical observability at the start state, with at least one redundant reading."""
+        """Do the readings in ``used`` determine every state, with at least one to spare?
+
+        With H = QR (weighted, all readings, start state), the smallest singular value of the rows of
+        Q in use says how much accuracy the worst state keeps. Unlike the rank of H itself this has
+        no scale, so near-zero impedances do not blur the result.
+        """
         if used.sum() <= self.h.n_states:
             return False
-        if self._start_jacobian is None:
-            self._start_jacobian = self.h.jacobian_numpy(self.flat_start()) / self.sigma[:, None]
-        return bool(np.linalg.matrix_rank(self._start_jacobian[used]) == self.h.n_states)
+        if used.all():
+            return True  # Step 5 checks the rank with all readings
+        key = used.tobytes()
+        if key not in self._known:
+            if self._q is None:
+                jac = self.h.jacobian_numpy(self.flat_start()) / self.sigma[:, None]
+                self._q = scipy.linalg.qr(jac, mode="economic")[0]
+            # The few lost rows give 1 - s^2 quickly. It is precise enough unless almost nothing is left.
+            lost = np.linalg.svd(self._q[~used], compute_uv=False)[0]
+            left = np.sqrt(max(1 - lost**2, 0.0))
+            if left < 1e-6:
+                left = np.linalg.svd(self._q[used], compute_uv=False)[-1]
+            self._known[key] = bool(left > self.min_accuracy_left)
+        return self._known[key]
 
     def solve(self, z: np.ndarray, x0: np.ndarray | None = None) -> Estimate:
         z = np.asarray(z, dtype=float)

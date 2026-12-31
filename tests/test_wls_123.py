@@ -82,3 +82,27 @@ def test_taps_are_required(case):
         case[1].at(())
     with pytest.raises(ValueError):
         case[1].run(case[3], np.zeros((2, 7), int))
+
+
+def test_observability_does_not_depend_on_scaling(case):
+    """Near-zero impedances and virtual readings spread the weights over many orders of magnitude."""
+    f, est, states, z, noise = case
+    kinds = np.array([m.type for m in est.measurements])
+    taps = states[1].taps
+    other = FeederEstimator(f, [Sensor(m, "ami") for m in est.measurements], np.full(len(kinds), 0.01), CFG).at(taps)
+    # Lose every reading that depends on the voltage of one node: nothing determines it any more.
+    e = est.at(taps)
+    jac = e.h.jacobian_numpy(e.flat_start())
+    last = jac.shape[1] - f.n_nodes                      # |V| of all nodes comes last in the state
+    depends = jac[:, last:] != 0
+    node = next(k for k in np.argsort(depends.sum(axis=0)) if k not in f.source_nodes)
+    unknown = ~depends[:, node]
+    assert unknown.sum() > e.h.n_states                  # so counting readings would not find it
+    one_voltage = np.ones(len(kinds), bool)
+    one_voltage[np.flatnonzero(kinds == "v_mag")[0]] = False
+    for e in (est.at(taps), other):
+        assert not e.observable(unknown)
+        assert e.observable(one_voltage)
+    row = (z + noise)[1]
+    assert est.at(taps).solve(np.where(one_voltage, row, np.nan)).converged
+    assert not est.at(taps).solve(np.where(unknown, row, np.nan)).observable

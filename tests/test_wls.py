@@ -130,3 +130,16 @@ def test_no_convergence_is_flagged(case):
 def test_check_blocks_do_not_overlap():
     s = block_starts(35040, 20, 100, np.random.default_rng(0))
     assert (np.diff(s) >= 100).all() and s.min() >= 0 and s.max() + 100 <= 35040
+
+
+def test_observability_agrees_with_the_rank(case):
+    """On this small feeder the plain rank of H is reliable, so both must agree."""
+    _, est, _, z, _ = case
+    jac = est.h.jacobian_numpy(est.flat_start()) / est.sigma[:, None]
+    rng, seen = np.random.default_rng(5), []
+    for share in np.repeat([0.05, 0.1, 0.15], 100):
+        used = rng.random(len(z)) >= share
+        rank = np.linalg.matrix_rank(jac[used]) if used.sum() > 65 else 0
+        seen.append(est.observable(used))
+        assert seen[-1] == (rank == 65)
+    assert 30 < sum(seen) < 270
