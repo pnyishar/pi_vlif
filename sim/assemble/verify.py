@@ -9,6 +9,7 @@ import sys
 
 import numpy as np
 import pandas as pd
+from scipy.stats import chi2
 
 from sim.assemble.admittance import load_admittances, setting_file
 from sim.assemble.splits import TEST_SETS
@@ -35,7 +36,9 @@ def verify(cfg: Config, acfg: Config) -> int:
     wanted_share = cfg.require("measurement.missing_fraction")
     base_set = processed_dir(cfg, base=True)
     if wanted_share:
-        ok |= {k: True for k in ("missing_share_as_configured", "virtual_never_missing", "same_attacks_as_base")}
+        ok |= {k: True for k in ("missing_share_as_configured", "virtual_never_missing", "same_attacks_as_base",
+                                  "no_wrong_solution_on_normal_steps")}
+        least_likely = load_config("observability").require("min_clean_probability")
         real = [f"missing:{m['id']}" for m in meta["measurements"] if m["device"] != "virtual"]
         exact = [f"missing:{m['id']}" for m in meta["measurements"] if m["device"] == "virtual"]
     want = ["timestamp", *ids, *[f"missing:{i}" for i in ids]]
@@ -98,6 +101,9 @@ def verify(cfg: Config, acfg: Config) -> int:
             per_seed.append({"attacked": int(on.sum()), "episodes": len(eps),
                              "hidden": float((~arrived.any(axis=1))[on].mean())})
             tested = (b["observable"] & b["converged"]).to_numpy() if wanted_share else np.ones(len(b), bool)
+            if wanted_share:
+                calm = b[tested & ~on]
+                fail("no_wrong_solution_on_normal_steps", (chi2.sf(calm["J"], calm["dof"]) >= least_likely).all())
 
             def rates_of(m):
                 """Alarm rates over the steps with an estimate."""
@@ -259,6 +265,8 @@ The state estimator needs readings that determine every state and leave some red
 `baseline_bdd/`): {s8['observable_share']:.1%} of the test steps. It must also converge (`converged`), which fails when a load is known
 only through noisy voltage readings: {s8['estimated_share']:.1%} of the steps have an estimate. The others have no test result and
 both alarms false. The rates count steps with an estimate only.
+Each step starts from the previous estimate. If that ends in a chi-square alarm while readings are missing, the
+estimator also starts from its usual starting point and keeps the better fit.
 """
         limits += """
 - `y_attack` marks a step as attacked even if every falsified reading was lost; the split table shows how often. `y_meas`

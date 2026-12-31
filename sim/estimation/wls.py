@@ -173,6 +173,12 @@ def _run_chain(estimators, z, x0) -> list[Estimate]:
             continue
         if not est.converged and x0 is not None:
             est = estimator.solve(row)  # a poor warm start must not cause a failure
+        elif est.chi2_alarm and x0 is not None and not np.isfinite(row).all():
+            # With readings missing, a warm start can lead to a wrong solution, which would then be
+            # handed on from step to step. Try the usual start too and keep the better fit.
+            again = estimator.solve(row)
+            if again.converged and again.J < est.J:
+                est = again
         x0 = est.x if est.converged else None
         out.append(est)
     return out

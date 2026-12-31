@@ -3,3 +3,7 @@
 # the loss), which does not depend on units, weights or line impedances. Rounding gives at most
 # about 1e-14 for steps that are not observable; on the 33-bus feeder the others start at 2e-10.
 min_accuracy_left: 1e-10
+
+# Step 8 check: a normal step whose J is less likely than this under the chi-square distribution
+# means that the estimator stopped at a wrong solution. Correct estimates stay above about 1e-5.
+min_clean_probability: 1e-9

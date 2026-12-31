@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import numpy as np
 import pytest
 import torch
@@ -117,6 +119,27 @@ def test_a_gap_does_not_break_the_chain(case):
     assert [e.observable for e in out] == [True, False, True, True]
     assert all(out[k].converged for k in (0, 2, 3))
     assert out[2].J == pytest.approx(est.solve(zs[2]).J, rel=1e-6)
+
+
+def test_a_wrong_solution_is_not_handed_on(case, monkeypatch):
+    """Readings missing: an alarm after a warm start is checked from the usual start."""
+    _, est, _, z, noise = case
+    zs = z + noise[:3]
+    zs[:, next(k for k, m in enumerate(est.h.measurements) if m.type == "v_mag")] = np.nan
+    right, solve, warm = [est.solve(row) for row in zs], est.solve, []
+
+    def stuck(row, x0=None):
+        """Every warm start ends at a wrong solution."""
+        e = solve(row)
+        if x0 is None:
+            return e
+        warm.append(1)
+        return replace(e, x=e.x + 0.5, J=1e4, chi2_alarm=True)
+
+    monkeypatch.setattr(est, "solve", stuck)
+    assert [e.J for e in est.run(zs)] == [e.J for e in right] and len(warm) == 2
+    # With all readings there is no second attempt: the base results must not change.
+    assert [e.J for e in est.run(z + noise[:3])][1:] == [1e4, 1e4]
 
 
 def test_no_convergence_is_flagged(case):
